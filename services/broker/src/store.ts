@@ -257,6 +257,15 @@ export async function providerByOriginAudience(
   );
 }
 
+export async function providerByAudience(
+  db: SqliteDb,
+  audience: string,
+): Promise<ProviderRow | null> {
+  return first<ProviderRow>(db, `SELECT * FROM providers WHERE audience = ?`, [
+    audience,
+  ]);
+}
+
 export async function providerById(
   db: SqliteDb,
   id: string,
@@ -330,6 +339,32 @@ export async function updateProviderBootstrap(
       provider.api_key_hash,
       provider.id,
     ],
+  );
+}
+
+/** Marks an ephemeral provider's origin as verified. */
+export async function updateProviderOriginVerified(
+  db: SqliteDb,
+  providerId: string,
+  verifiedAt: number,
+): Promise<void> {
+  await run(
+    db,
+    `UPDATE providers SET origin_verified_at = ? WHERE id = ?`,
+    [verifiedAt, providerId],
+  );
+}
+
+/** Stores the SHA-256 hash of a provider-managed API key. */
+export async function updateProviderApiKeyHash(
+  db: SqliteDb,
+  providerId: string,
+  apiKeyHash: string,
+): Promise<void> {
+  await run(
+    db,
+    `UPDATE providers SET api_key_hash = ? WHERE id = ?`,
+    [apiKeyHash, providerId],
   );
 }
 
@@ -504,6 +539,182 @@ export async function abuseReportByJti(
   ]);
 }
 
+export async function sandboxSessionById(
+  db: SqliteDb,
+  sessionId: string,
+): Promise<SandboxSessionRow | null> {
+  return first<SandboxSessionRow>(
+    db,
+    `SELECT * FROM sandbox_sessions WHERE id = ?`,
+    [sessionId],
+  );
+}
+
+export async function insertSandboxSession(
+  db: SqliteDb,
+  session: SandboxSessionRow,
+): Promise<void> {
+  await run(
+    db,
+    `INSERT INTO sandbox_sessions
+       (id, human_id, human_name, human_email, default_rp_policy,
+        trusted_brokers_json, provider_policies_json, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      session.id,
+      session.human_id,
+      session.human_name,
+      session.human_email,
+      session.default_rp_policy,
+      session.trusted_brokers_json,
+      session.provider_policies_json,
+      session.created_at,
+      session.expires_at,
+    ],
+  );
+}
+
+export async function updateSandboxSessionPolicy(
+  db: SqliteDb,
+  sessionId: string,
+  policy: Pick<
+    SandboxSessionRow,
+    "default_rp_policy" | "trusted_brokers_json" | "provider_policies_json"
+  >,
+): Promise<void> {
+  await run(
+    db,
+    `UPDATE sandbox_sessions SET
+       default_rp_policy = ?,
+       trusted_brokers_json = ?,
+       provider_policies_json = ?
+     WHERE id = ?`,
+    [
+      policy.default_rp_policy,
+      policy.trusted_brokers_json,
+      policy.provider_policies_json,
+      sessionId,
+    ],
+  );
+}
+
+export async function sandboxAgentsBySession(
+  db: SqliteDb,
+  sessionId: string,
+): Promise<SandboxAgentRow[]> {
+  return all<SandboxAgentRow>(
+    db,
+    `SELECT * FROM sandbox_agents WHERE session_id = ?
+      ORDER BY created_at ASC, id ASC`,
+    [sessionId],
+  );
+}
+
+export async function firstSandboxAgentBySession(
+  db: SqliteDb,
+  sessionId: string,
+): Promise<SandboxAgentRow | null> {
+  return first<SandboxAgentRow>(
+    db,
+    `SELECT * FROM sandbox_agents WHERE session_id = ?
+      ORDER BY created_at ASC, id ASC LIMIT 1`,
+    [sessionId],
+  );
+}
+
+export async function insertSandboxAgent(
+  db: SqliteDb,
+  agent: SandboxAgentRow,
+): Promise<void> {
+  await run(
+    db,
+    `INSERT INTO sandbox_agents
+       (id, session_id, name, email, harness, status, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      agent.id,
+      agent.session_id,
+      agent.name,
+      agent.email,
+      agent.harness,
+      agent.status,
+      agent.created_at,
+      agent.expires_at,
+    ],
+  );
+}
+
+export async function updateSandboxAgentStatus(
+  db: SqliteDb,
+  agentId: string,
+  status: ProviderStatus,
+): Promise<number> {
+  return run(db, `UPDATE sandbox_agents SET status = ? WHERE id = ?`, [
+    status,
+    agentId,
+  ]);
+}
+
+export async function insertTosAcceptance(
+  db: SqliteDb,
+  acceptance: TosAcceptanceRow,
+): Promise<void> {
+  await run(
+    db,
+    `INSERT INTO tos_acceptances
+       (id, session_id, agent_id, provider_origin, audience, terms_url,
+        terms_version, terms_sha256, accepted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      acceptance.id,
+      acceptance.session_id,
+      acceptance.agent_id,
+      acceptance.provider_origin,
+      acceptance.audience,
+      acceptance.terms_url,
+      acceptance.terms_version,
+      acceptance.terms_sha256,
+      acceptance.accepted_at,
+    ],
+  );
+}
+
+export async function tosAcceptancesBySession(
+  db: SqliteDb,
+  sessionId: string,
+): Promise<TosAcceptanceRow[]> {
+  return all<TosAcceptanceRow>(
+    db,
+    `SELECT * FROM tos_acceptances WHERE session_id = ?
+      ORDER BY accepted_at DESC, id DESC`,
+    [sessionId],
+  );
+}
+
+export async function signupReceiptsBySession(
+  db: SqliteDb,
+  sessionId: string,
+): Promise<SignupReceiptRow[]> {
+  return all<SignupReceiptRow>(
+    db,
+    `SELECT * FROM signup_receipts WHERE session_id = ?
+      ORDER BY created_at DESC, receipt_jti DESC`,
+    [sessionId],
+  );
+}
+
+export async function signupReceiptsByProviderOrigin(
+  db: SqliteDb,
+  providerOrigin: string,
+): Promise<SignupReceiptRow[]> {
+  return all<SignupReceiptRow>(
+    db,
+    `SELECT * FROM signup_receipts WHERE provider_origin = ?
+      ORDER BY created_at DESC, receipt_jti DESC`,
+    [providerOrigin],
+  );
+}
+
 export async function sandboxAgentById(
   db: SqliteDb,
   agentId: string,
@@ -546,6 +757,109 @@ export async function insertVirtualInbox(
       row.created_at,
     ],
   );
+}
+
+export async function virtualInboxBySession(
+  db: SqliteDb,
+  sessionId: string,
+  limit: number,
+): Promise<VirtualInboxRow[]> {
+  return all<VirtualInboxRow>(
+    db,
+    `SELECT * FROM virtual_inbox WHERE session_id = ?
+      ORDER BY created_at DESC, id DESC LIMIT ?`,
+    [sessionId, limit],
+  );
+}
+
+export async function countVirtualInboxBySession(
+  db: SqliteDb,
+  sessionId: string,
+): Promise<number> {
+  const row = await first<{ count: number }>(
+    db,
+    `SELECT COUNT(*) AS count FROM virtual_inbox WHERE session_id = ?`,
+    [sessionId],
+  );
+  return row?.count ?? 0;
+}
+
+// ---------------------------------------------------------------------------
+// MCP tokens and rate limits
+// ---------------------------------------------------------------------------
+
+export async function insertMcpToken(
+  db: SqliteDb,
+  token: McpTokenRow,
+): Promise<void> {
+  await run(
+    db,
+    `INSERT INTO mcp_tokens (token_hash, session_id, agent_id, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [token.token_hash, token.session_id, token.agent_id, token.created_at, token.expires_at],
+  );
+}
+
+export async function mcpTokenByHash(
+  db: SqliteDb,
+  tokenHash: string,
+): Promise<McpTokenRow | null> {
+  return first<McpTokenRow>(
+    db,
+    `SELECT * FROM mcp_tokens WHERE token_hash = ?`,
+    [tokenHash],
+  );
+}
+
+export interface RateLimitOutcome {
+  allowed: boolean;
+  count: number;
+  remaining: number;
+  reset_at: number;
+}
+
+/**
+ * Counts one request in a fixed-window bucket, resetting the window when it has
+ * elapsed. The upsert and read are two statements so the same code works on
+ * Cloudflare D1 and Node SQLite.
+ */
+export async function consumeRateLimit(
+  db: SqliteDb,
+  bucket: string,
+  now: number,
+  windowSeconds: number,
+  limit: number,
+): Promise<RateLimitOutcome> {
+  const windowStart = Math.floor(now / windowSeconds) * windowSeconds;
+  await run(
+    db,
+    `INSERT INTO rate_limits (bucket, count, window_start)
+     VALUES (?, 1, ?)
+     ON CONFLICT(bucket) DO UPDATE SET
+       count = CASE
+         WHEN rate_limits.window_start < ? THEN 1
+         WHEN rate_limits.count <= ? THEN rate_limits.count + 1
+         ELSE rate_limits.count
+       END,
+       window_start = CASE
+         WHEN rate_limits.window_start < ? THEN excluded.window_start
+         ELSE rate_limits.window_start
+       END`,
+    [bucket, windowStart, windowStart, limit, windowStart],
+  );
+  const row = await first<RateLimitRow>(
+    db,
+    `SELECT * FROM rate_limits WHERE bucket = ?`,
+    [bucket],
+  );
+  const count = row?.count ?? 1;
+  const start = row?.window_start ?? windowStart;
+  return {
+    allowed: count <= limit,
+    count,
+    remaining: Math.max(0, limit - count),
+    reset_at: start + windowSeconds,
+  };
 }
 
 // ---------------------------------------------------------------------------

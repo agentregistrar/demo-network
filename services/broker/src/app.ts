@@ -34,6 +34,10 @@ import {
   ensureProviderAttestation,
   issueAttestation,
 } from "./attestation.ts";
+import { registerEphemeralProviderRoutes } from "./ephemeral-providers.ts";
+import { registerInboxRoutes } from "./inbox.ts";
+import { registerMcpRoutes } from "./mcp.ts";
+import { registerSandboxRoutes, sandboxCors } from "./sandbox.ts";
 import {
   ADMIN_BOOTSTRAP_PATH,
   ABUSE_PATH,
@@ -336,6 +340,16 @@ function landingPage(config: BrokerConfig): ReturnType<typeof jsx> {
             method: "GET",
             path: "/inbox",
             description: "Virtual inbox (sandbox onboarding)",
+          },
+          {
+            method: "POST",
+            path: "/api/sandbox/sessions",
+            description: "Create a disposable sandbox session",
+          },
+          {
+            method: "POST",
+            path: "/mcp",
+            description: "Disposable sandbox MCP endpoint (bearer token)",
           },
         ],
       }),
@@ -731,9 +745,19 @@ export function createBrokerApp(config: BrokerAppConfig): Hono {
     });
   });
 
-  app.notFound((c) =>
-    apiError(c, "not_found", "No route matches this request.", 404),
-  );
+  app.use("/api/sandbox/*", sandboxCors);
+  registerInboxRoutes(app, db, config);
+  registerSandboxRoutes(app, db, config);
+  registerEphemeralProviderRoutes(app, db, config);
+  registerMcpRoutes(app, db, config);
+
+  app.notFound((c) => {
+    const response = apiError(c, "not_found", "No route matches this request.", 404);
+    if (c.req.path.startsWith("/api/sandbox/")) {
+      response.headers.set("Access-Control-Allow-Origin", "*");
+    }
+    return response;
+  });
 
   app.onError((error, c) => {
     if (error instanceof BrokerApiError) {
@@ -744,14 +768,24 @@ export function createBrokerApp(config: BrokerAppConfig): Hono {
         error.status,
         error.extra,
       );
-      if (error.cors) response.headers.set("Access-Control-Allow-Origin", "*");
+      if (
+        error.cors ||
+        c.req.path.startsWith("/api/sandbox/") ||
+        c.req.path === "/mcp"
+      ) {
+        response.headers.set("Access-Control-Allow-Origin", "*");
+      }
       return response;
     }
     console.error(
       "[broker] unhandled_error",
       error instanceof Error ? error.message : String(error),
     );
-    return apiError(c, "internal_error", "An unexpected error occurred.", 500);
+    const response = apiError(c, "internal_error", "An unexpected error occurred.", 500);
+    if (c.req.path.startsWith("/api/sandbox/") || c.req.path === "/mcp") {
+      response.headers.set("Access-Control-Allow-Origin", "*");
+    }
+    return response;
   });
 
   return app;
