@@ -15,6 +15,7 @@ import {
   AttestationSourceDocumentSchema,
   PROTOCOL_AUDIENCE,
   assertSafeUrl,
+  canonicalOrigin,
   safeFetch,
   sha256Prefixed,
   verifyCompactJwsWithJwks,
@@ -30,9 +31,14 @@ import { z } from "zod";
 import { apiError, jsonNoStore } from "@demo-network/demo-ui";
 import type { SqliteDb } from "@demo-network/sqlite";
 
-import { verifyRpAttestation, type VerifiedAttestation } from "./attestation.ts";
+import {
+  ensureProviderAttestation,
+  verifyRpAttestation,
+  type VerifiedAttestation,
+} from "./attestation.ts";
 import {
   BrokerApiError,
+  PROVIDER_VERIFICATION_PATH,
   isRecord,
   newUlid,
   nowEpochSeconds,
@@ -47,6 +53,7 @@ import {
   insertSandboxSession,
   insertTosAcceptance,
   insertVirtualInbox,
+  providerByOriginAudience,
   sandboxAgentById,
   sandboxAgentsBySession,
   sandboxSessionById,
@@ -758,36 +765,108 @@ async function verifyAttestationForPolicy(
     );
   }
 
-  let response;
+  let sourceUrl: URL;
   try {
-    response = await safeFetch(source.uri, {
-      headers: { accept: "application/json" },
-      allowLoopback: config.allowLoopback,
-    });
-  } catch {
-    throw new BrokerApiError(
-      503,
-      "rp_attestation_unavailable",
-      "The provider attestation source is unreachable.",
-    );
-  }
-  if (!response.ok) {
-    throw new BrokerApiError(
-      503,
-      "rp_attestation_unavailable",
-      `The provider attestation source returned HTTP ${response.status}.`,
-    );
-  }
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(response.bodyText) as unknown;
+    sourceUrl = new URL(source.uri);
   } catch {
     throw new BrokerApiError(
       401,
       "rp_attestation_invalid",
-      "The provider attestation source is not valid JSON.",
+      "The attestation source URI is invalid.",
     );
+  }
+
+  let raw: unknown;
+  if (source.mode === "broker" && sourceUrl.origin === config.issuer) {
+    if (sourceUrl.pathname !== PROVIDER_VERIFICATION_PATH) {
+      throw new BrokerApiError(
+        401,
+        "rp_attestation_invalid",
+        "The local broker attestation source path is invalid.",
+      );
+    }
+    const rawOrigin = sourceUrl.searchParams.get("origin");
+    const rawAudience = sourceUrl.searchParams.get("audience");
+    if (
+      rawOrigin === null ||
+      rawOrigin.trim() === "" ||
+      rawAudience === null ||
+      rawAudience.trim() === ""
+    ) {
+      throw new BrokerApiError(
+        401,
+        "rp_attestation_invalid",
+        "The local broker attestation source is missing origin or audience.",
+      );
+    }
+    let origin: string;
+    try {
+      origin = canonicalOrigin(rawOrigin);
+    } catch {
+      throw new BrokerApiError(
+        401,
+        "rp_attestation_invalid",
+        "The local broker attestation source origin is invalid.",
+      );
+    }
+
+    const provider = await providerByOriginAudience(
+      db,
+      origin,
+      rawAudience.trim(),
+    );
+    if (
+      provider === null ||
+      provider.attestation_mode !== "broker" ||
+      provider.origin_verified_at === null
+    ) {
+      throw new BrokerApiError(
+        503,
+        "rp_attestation_unavailable",
+        "The local broker attestation source is unavailable for this provider.",
+      );
+    }
+    if (provider.status !== "active") {
+      throw new BrokerApiError(
+        403,
+        "rp_attestation_inactive",
+        "The attestation is not active.",
+      );
+    }
+
+    const row = await ensureProviderAttestation(db, config, provider);
+    raw = { attestation: row.jws };
+  } else {
+    let response;
+    try {
+      response = await safeFetch(source.uri, {
+        headers: { accept: "application/json" },
+        allowLoopback: config.allowLoopback,
+      });
+    } catch {
+      throw new BrokerApiError(
+        503,
+        "rp_attestation_unavailable",
+        "The provider attestation source is unreachable.",
+      );
+    }
+    if (!response.ok) {
+      throw new BrokerApiError(
+        503,
+        "rp_attestation_unavailable",
+        `The provider attestation source returned HTTP ${response.status}.`,
+      );
+    }
+
+    try {
+      raw = JSON.parse(response.bodyText) as unknown;
+    } catch {
+      throw new BrokerApiError(
+        401,
+        "rp_attestation_invalid",
+        "The provider attestation source is not valid JSON.",
+      );
+    }
   }
   const parsed = AttestationSourceDocumentSchema.safeParse(raw);
   if (!parsed.success) {
@@ -845,16 +924,6 @@ async function verifyAttestationForPolicy(
     );
   }
 
-  let sourceUrl: URL;
-  try {
-    sourceUrl = new URL(source.uri);
-  } catch {
-    throw new BrokerApiError(
-      401,
-      "rp_attestation_invalid",
-      "The attestation source URI is invalid.",
-    );
-  }
   if (source.mode === "broker") {
     if (sourceUrl.origin !== claims.iss) {
       throw new BrokerApiError(

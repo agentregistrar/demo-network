@@ -157,7 +157,7 @@ apply_migrations() {
     exit 1
   fi
   echo "Applying D1 migrations for $target ($db)..."
-  wrangler d1 migrations apply "$db" --remote --config "$config" --yes
+  CI=true wrangler d1 migrations apply "$db" --remote --config "$config" </dev/null
 }
 
 prepare_secrets() {
