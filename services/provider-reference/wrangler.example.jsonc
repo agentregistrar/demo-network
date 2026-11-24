@@ -1,0 +1,33 @@
+// Cloudflare Workers template for the v2.3.0 Reference Provider.
+//
+// Copy to `wrangler.deploy.jsonc` (gitignored) and fill in the D1 database id.
+// Never commit account ids, database ids, private JWKs, or admin tokens.
+//
+// Secrets (set with `wrangler secret put`, never in `vars`):
+//   RP_PRIVATE_JWK       Ed25519 private JWK (JSON) for receipts and abuse
+//   ORIGIN_VERIFY_TOKEN  Origin challenge served at /.well-known/agent-signup-verify.txt
+//   DEMO_ADMIN_TOKEN     operator-only bearer token for /api/demo/*
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentregistrar-demo-provider-reference-example",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agentregistrar-demo-provider-reference-example",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "crons": ["*/5 * * * *"],
+  "vars": {
+    "PROVIDER_VARIANT": "demo",
+    "PROVIDER_ORIGIN": "https://reference.agentregistrardemorp.com",
+    "PROVIDER_AUDIENCE": "demo-reference",
+    "PROVIDER_NAME": "Reference Provider",
+    "PROVIDER_CONTACT": "security@agentregistrardemorp.com",
+    "BROKER_ISSUER": "https://alpha.agentregistrardemobroker.com",
+    "RP_KEY_ID": "ref-key-1",
+    "SANDBOX_ALLOW_LOOPBACK": "false"
+  }
+}
