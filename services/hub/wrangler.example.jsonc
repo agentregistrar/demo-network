@@ -1,0 +1,26 @@
+// Cloudflare Workers template for the stateless Agent Registrar Demo Hub.
+//
+// Copy to `wrangler.deploy.jsonc` (gitignored) before deploying. The Hub has no
+// database binding; it probes and drives the six peer hosts over HTTPS.
+//
+// Secrets (set with `wrangler secret put`, never in `vars`):
+//   DEMO_ADMIN_TOKEN  operator-only token forwarded to provider demo routes
+//
+// `SANDBOX_ALLOW_LOOPBACK` must stay "false" in production; loopback HTTP
+// origins are for local development and Docker Compose only.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentregistrar-demo-hub-example",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "vars": {
+    "HUB_ORIGIN": "https://agentregistrardemobroker.com",
+    "BROKER_ALPHA_URL": "https://alpha.agentregistrardemobroker.com",
+    "BROKER_BETA_URL": "https://beta.agentregistrardemobroker.com",
+    "RP_DIRECTORY_URL": "https://agentregistrardemorp.com",
+    "PROVIDER_REFERENCE_URL": "https://reference.agentregistrardemorp.com",
+    "PROVIDER_FEDERATED_URL": "https://federated.agentregistrardemorp.com",
+    "PROVIDER_UNVERIFIED_URL": "https://unverified.agentregistrardemorp.com",
+    "SANDBOX_ALLOW_LOOPBACK": "false"
+  }
+}

@@ -1,0 +1,21 @@
+// Cloudflare Workers template for the stateless Demo RP Directory.
+//
+// Copy to `wrangler.deploy.jsonc` (gitignored) before deploying. The directory
+// has no database binding and no secrets.
+//
+// `SANDBOX_ALLOW_LOOPBACK` must stay "false" in production; loopback HTTP
+// origins are for local development and Docker Compose only.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentregistrar-demo-rp-directory-example",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "vars": {
+    "RP_DIRECTORY_ORIGIN": "https://agentregistrardemorp.com",
+    "PROVIDER_REFERENCE_URL": "https://reference.agentregistrardemorp.com",
+    "PROVIDER_FEDERATED_URL": "https://federated.agentregistrardemorp.com",
+    "PROVIDER_UNVERIFIED_URL": "https://unverified.agentregistrardemorp.com",
+    "HUB_URL": "https://agentregistrardemobroker.com",
+    "SANDBOX_ALLOW_LOOPBACK": "false"
+  }
+}
