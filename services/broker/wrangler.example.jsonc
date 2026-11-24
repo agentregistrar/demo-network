@@ -1,0 +1,37 @@
+// Cloudflare Workers template for the reusable sandbox broker.
+//
+// Copy to `wrangler.deploy.jsonc` (gitignored) and fill in the D1 database id.
+// Never commit account ids, database ids, private JWKs, or admin tokens.
+//
+// Alpha: BROKER_LABEL="Sandbox Broker Alpha", DEMO_PROVIDER="reference",
+//        BROKER_ISSUER="https://alpha.agentregistrardemobroker.com"
+// Beta:  BROKER_LABEL="Sandbox Broker Beta",  DEMO_PROVIDER="federated",
+//        BROKER_ISSUER="https://beta.agentregistrardemobroker.com",
+//        BROKER_KEY_ID="broker-beta-1"
+//
+// Secrets (set with `wrangler secret put`, never in `vars`):
+//   BROKER_PRIVATE_JWK   Ed25519 private JWK (JSON) for broker signing
+//   BROKER_ADMIN_TOKEN   operator-only bearer token for /api/admin/*
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentregistrar-demo-broker-example",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agentregistrar-demo-broker-example",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "crons": ["0 * * * *"],
+  "vars": {
+    "BROKER_LABEL": "Sandbox Broker Alpha",
+    "BROKER_ISSUER": "https://alpha.agentregistrardemobroker.com",
+    "BROKER_CONTACT": "security@agentregistrardemobroker.com",
+    "BROKER_KEY_ID": "broker-alpha-1",
+    "DEMO_PROVIDER": "reference",
+    "DEMO_PROVIDER_CONTACT_EMAIL": "security@agentregistrardemobroker.com",
+    "SANDBOX_ALLOW_LOOPBACK": "false"
+  }
+}

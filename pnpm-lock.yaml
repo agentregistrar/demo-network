@@ -44,11 +44,44 @@ importers:
 
   packages/sqlite: {}
 
+  services/broker:
+    dependencies:
+      '@agentregistrar/discovery':
+        specifier: 2.3.0
+        version: 2.3.0
+      '@demo-network/demo-ui':
+        specifier: workspace:*
+        version: link:../../packages/demo-ui
+      '@demo-network/shared-protocol':
+        specifier: workspace:*
+        version: link:../../packages/shared-protocol
+      '@demo-network/sqlite':
+        specifier: workspace:*
+        version: link:../../packages/sqlite
+      '@hono/node-server':
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.21)
+      hono:
+        specifier: ^4.13.21
+        version: 4.13.21
+      jose:
+        specifier: ^6.2.18
+        version: 6.2.18
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+
 packages:
 
   '@agentregistrar/discovery@2.3.0':
     resolution: {integrity: sha512-LJuF6kaaWkv3w8hzOdfq6Aigys0TtCZqMVbtb1wDD+iL3LVgd4jMaP3xUMQuplxvv6PU4zrdAlG84r9y3oyBJQ==}
     hasBin: true
+
+  '@hono/node-server@2.1.11':
+    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      hono: ^4 || ^5.0.0-0
 
   '@types/node@22.20.5':
     resolution: {integrity: sha512-U2+DNr+wSjpsTS/wZGYHq7GcwfuSmKiKvoPvK22zwTlRhU91yOniN4qRR5KhIjvif7ysw/dz/hKmfDH0Ris4aA==}
@@ -80,6 +113,10 @@ snapshots:
   '@agentregistrar/discovery@2.3.0':
     dependencies:
       zod: 3.25.76
+
+  '@hono/node-server@2.1.11(hono@4.13.21)':
+    dependencies:
+      hono: 4.13.21
 
   '@types/node@22.20.5':
     dependencies:
