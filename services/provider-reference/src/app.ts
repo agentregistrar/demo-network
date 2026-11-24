@@ -618,6 +618,17 @@ export function createProviderApp(config: ProviderAppConfig): Hono {
     return jsonNoStore(c, result.body, result.status);
   });
 
+  app.all(SIGNUP_PATH, (c) => {
+    const response = apiError(
+      c,
+      "method_not_allowed",
+      "This endpoint only accepts POST requests.",
+      405,
+    );
+    response.headers.set("Allow", "POST");
+    return response;
+  });
+
   app.post(LOGIN_PATH, async (c) => {
     const result = await handleLogin(db, config, {
       authorization: c.req.header("authorization"),
@@ -625,6 +636,17 @@ export function createProviderApp(config: ProviderAppConfig): Hono {
       stepUpHeader: c.req.header("x-demo-step-up"),
     });
     return jsonNoStore(c, result.body, result.status);
+  });
+
+  app.all(LOGIN_PATH, (c) => {
+    const response = apiError(
+      c,
+      "method_not_allowed",
+      "This endpoint only accepts POST requests.",
+      405,
+    );
+    response.headers.set("Allow", "POST");
+    return response;
   });
 
   app.get(`${APPROVE_PATH}/:id`, async (c) => {

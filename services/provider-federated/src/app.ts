@@ -1155,6 +1155,17 @@ export function createFederatedProviderApp(config: FederatedAppConfig): Hono {
     return jsonNoStore(c, result.body, result.status);
   });
 
+  app.all(SIGNUP_PATH, (c) => {
+    const response = apiError(
+      c,
+      "method_not_allowed",
+      "This endpoint only accepts POST requests.",
+      405,
+    );
+    response.headers.set("Allow", "POST");
+    return response;
+  });
+
   app.post(ADMIN_REFRESH_PATH, async (c) => {
     const denied = requireAdmin(c, config);
     if (denied !== null) return denied;

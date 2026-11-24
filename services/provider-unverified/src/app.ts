@@ -185,6 +185,11 @@ export function createUnverifiedProviderApp(config: UnverifiedAppConfig): Hono {
     const result = await handleSignup(db, config, c.req.header("authorization"));
     return jsonNoStore(c, result.body, result.status);
   });
+  app.all(SIGNUP_PATH, (c) => {
+    const response = apiError(c, "method_not_allowed", "This endpoint only accepts POST requests.", 405);
+    response.headers.set("Allow", "POST");
+    return response;
+  });
   app.notFound((c) => apiError(c, "not_found", "No route matches this request.", 404));
   app.onError((error, c) => {
     if (error instanceof ProviderApiError) return apiError(c, error.code, error.message, error.status, error.extra);
