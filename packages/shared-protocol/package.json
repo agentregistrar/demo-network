@@ -1,0 +1,27 @@
+{
+  "name": "@demo-network/shared-protocol",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Agent Identity Protocol v2.3.0 schemas, crypto, and network safety helpers.",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@agentregistrar/discovery": "2.3.0",
+    "jose": "^6.2.18",
+    "ulid": "^2.3.0",
+    "zod": "^3.24.1"
+  }
+}

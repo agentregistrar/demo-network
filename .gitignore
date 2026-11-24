@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Cloudflare / Workers
+.wrangler/
+.dev.vars
+wrangler.deploy.jsonc
+
+# Environment and secrets
+.env
+.env.secrets
+.env.local
+.env.*.local
+
+# Local SQLite databases
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+data/
+
+# OS / editor noise
+.DS_Store
+*.log

@@ -1,0 +1,22 @@
+{
+  "name": "demo-network",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.4",
+  "license": "Apache-2.0",
+  "description": "Open-source demo network for the Agent Identity Protocol v2.3.0.",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r run typecheck",
+    "build": "pnpm -r run build"
+  },
+  "devDependencies": {
+    "@demo-network/shared-protocol": "workspace:*",
+    "@demo-network/sqlite": "workspace:*",
+    "@types/node": "^22.20.5",
+    "typescript": "^5.9.3"
+  }
+}
