@@ -24,6 +24,7 @@ import {
   RECEIPT_TYP,
   assertSafeUrl,
   decodeJwtUnverified,
+  isLoopbackHost,
   safeFetch,
   safePost,
   sha256Prefixed,
@@ -1360,19 +1361,33 @@ async function mintVector(
     );
   }
 
+  const trimmedTarget = input.target_url?.trim();
   let targetOrigin: string | null = null;
-  if (input.target_url !== undefined) {
+  if (trimmedTarget !== undefined) {
     try {
-      targetOrigin = assertSafeUrl(input.target_url.trim(), {
+      targetOrigin = assertSafeUrl(trimmedTarget, {
         allowLoopback: config.allowLoopback,
       }).origin;
     } catch {
-      return apiError(
-        c,
-        "invalid_url",
-        "`target_url` must be an SSRF-safe http(s) URL; loopback HTTP is allowed only in local development.",
-        400,
-      );
+      let validLoopbackCurlTarget = false;
+      if (input.execute_live !== true) {
+        try {
+          const parsedLoopback = assertSafeUrl(trimmedTarget, {
+            allowLoopback: true,
+          });
+          validLoopbackCurlTarget = isLoopbackHost(parsedLoopback.hostname);
+        } catch {
+          validLoopbackCurlTarget = false;
+        }
+      }
+      if (!validLoopbackCurlTarget) {
+        return apiError(
+          c,
+          "invalid_url",
+          "`target_url` must be an SSRF-safe http(s) URL; loopback HTTP is allowed only in local development.",
+          400,
+        );
+      }
     }
   }
 
@@ -1394,7 +1409,7 @@ async function mintVector(
   const mintedBy = input.vector === "untrusted_issuer_beta" ? "beta" : "alpha";
   const broker = mintedBy === "beta" ? config.beta : config.alpha;
   const serviceUrl = targetOrigin ?? config.reference;
-  const probeUrl = input.target_url?.trim() ?? spec.probePath;
+  const probeUrl = trimmedTarget ?? spec.probePath;
 
   try {
     const session = await createWorkbenchSession(config, broker);

@@ -1,5 +1,5 @@
 /**
- * Indexed Hub landing page and Workbench placeholder.
+ * Indexed Hub landing page.
  *
  * The Hub is the only indexed host in the demo network. Its landing page
  * explains the isolated environment, renders the live seven-host status strip,
@@ -386,57 +386,6 @@ export function renderHomePage(config: HubConfig): string {
       <script
         dangerouslySetInnerHTML={{ __html: HUB_CLIENT_SCRIPT }}
       />
-    </DemoLayout>
-  ).toString();
-}
-
-/** Renders the placeholder page that Task 08 will replace with the Workbench. */
-export function renderWorkbenchPage(config: HubConfig): string {
-  return (
-    <DemoLayout
-      indexable={true}
-      active="hub"
-      title="Provider Integration Workbench"
-      description="The Provider Integration Workbench for the Agent Registrar Demo Network."
-      network={config.network}
-    >
-      <div class="stack">
-        <h1>Provider Integration Workbench</h1>
-        <p>
-          The workbench will provide a discovery and terms validator, positive
-          and negative assertion generation with copyable curl commands, an
-          ephemeral provider onboarding flow, and a one-click sandbox MCP
-          panel. It is built in the next step of this demo network.
-        </p>
-        <p>
-          Until then, the landing page already runs the full five-scenario live
-          protocol runner with a Wire Inspector and Virtual Human Inbox.
-        </p>
-        <p>
-          <a href="/">Back to the Interactive Demo Hub</a>
-        </p>
-        <Card title="Available now">
-          <EndpointList
-            endpoints={[
-              {
-                method: "GET",
-                path: "/api/status",
-                description: "Bounded live status for all seven demo hosts",
-              },
-              {
-                method: "POST",
-                path: "/api/scenarios/run",
-                description: "Run a real-HTTP protocol scenario",
-              },
-              {
-                method: "GET",
-                path: "/health",
-                description: "Hub readiness probe",
-              },
-            ]}
-          />
-        </Card>
-      </div>
     </DemoLayout>
   ).toString();
 }

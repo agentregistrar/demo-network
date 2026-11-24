@@ -19,7 +19,9 @@
       "database_id": "REPLACE_WITH_D1_DATABASE_ID"
     }
   ],
-  "crons": ["*/5 * * * *"],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "vars": {
     "PROVIDER_VARIANT": "demo",
     "PROVIDER_ORIGIN": "https://reference.agentregistrardemorp.com",

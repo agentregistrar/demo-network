@@ -10,7 +10,11 @@
 import { sha256Prefixed } from "@demo-network/shared-protocol";
 import type { SqliteDb } from "@demo-network/sqlite";
 
-import { TERMS_PATH, type ProviderConfig } from "./config.ts";
+import {
+  TERMS_PATH,
+  type ProviderConfig,
+  type ProviderVariant,
+} from "./config.ts";
 import {
   configValue,
   deleteConfigValue,
@@ -65,8 +69,43 @@ export function normalizeDemoSession(raw: string | undefined): string | undefine
   return value;
 }
 
-/** Builds the exact plain-text terms document for a version. */
-export function buildTermsBody(version: string): string {
+/** Builds the exact plain-text terms document for a version and variant. */
+export function buildTermsBody(
+  version: string,
+  variant: ProviderVariant = "demo",
+): string {
+  if (variant === "playground") {
+    const lines = [
+      `Agent Registrar Playground Terms of Service — ${version}`,
+      "",
+      "This service is the official Agent Registrar First-Signup Playground",
+      "connected to agentregistrar.dev. It is a simulated relying party for the",
+      "Agent Identity Protocol v2.3.0 and does not offer real products, billing, or",
+      "production services. All playground accounts, agents, widgets, and email",
+      "addresses use disposable test data.",
+      "",
+      "By accepting these terms, the human delegating to an agent authorizes that",
+      "agent to create a playground account and use the mock widget API on the",
+      "human's behalf. The human remains accountable for the agent's actions. The",
+      "agent may present a signed Agent Identity Protocol assertion issued by",
+      "agentregistrar.dev.",
+      "",
+      "Playground accounts and sessions are subject to automatic expiration. No",
+      "real billing occurs, no real email is sent, and no sensitive personal data or",
+      "secrets should be submitted. Users and agents must not use this playground",
+      "for unlawful activity or to attack other systems.",
+      "",
+      "The active terms version is published in the provider's discovery document,",
+      "and the exact bytes served here are hashed into each signup assertion and",
+      "receipt.",
+      "",
+      "No warranty of any kind is provided. Playground data may be deleted at any",
+      "time.",
+      "",
+    ];
+    return lines.join("\n");
+  }
+
   const lines = [
     `Reference Provider Demo Terms of Service — ${version}`,
     "",
@@ -118,7 +157,7 @@ export async function termsDocument(
   sessionId?: string,
 ): Promise<TermsDocument> {
   const version = await activeTermsVersion(db, sessionId);
-  const body = buildTermsBody(version);
+  const body = buildTermsBody(version, config.variant);
   const suffix =
     sessionId === undefined ? "" : `?session=${encodeURIComponent(sessionId)}`;
   return {

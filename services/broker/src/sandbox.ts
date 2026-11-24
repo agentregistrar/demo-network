@@ -522,10 +522,15 @@ function remoteOriginAllowed(config: BrokerConfig, issuer: string): boolean {
   }
 }
 
-async function fetchRemoteJwksUri(
+interface RemoteBrokerMetadata {
+  jwksUri: string;
+  attestationStatusUri: string;
+}
+
+async function fetchRemoteBrokerMetadata(
   config: BrokerConfig,
   issuer: string,
-): Promise<string> {
+): Promise<RemoteBrokerMetadata> {
   if (!remoteOriginAllowed(config, issuer)) {
     throw new BrokerApiError(
       503,
@@ -573,6 +578,7 @@ async function fetchRemoteJwksUri(
     );
   }
 
+  const issuerOrigin = new URL(issuer).origin;
   let jwksUrl: URL;
   try {
     jwksUrl = new URL(raw.jwks_uri);
@@ -583,26 +589,59 @@ async function fetchRemoteJwksUri(
       "The attestation issuer JWKS URI is invalid.",
     );
   }
-  if (jwksUrl.origin !== new URL(issuer).origin) {
+  if (jwksUrl.origin !== issuerOrigin) {
     throw new BrokerApiError(
       503,
       "rp_attestation_unavailable",
       "The attestation issuer JWKS URI is not same-origin.",
     );
   }
-  return raw.jwks_uri;
+
+  let attestationStatusUri = `${issuer}/api/broker/attestation-status`;
+  if (raw.attestation_status_uri !== undefined) {
+    if (typeof raw.attestation_status_uri !== "string") {
+      throw new BrokerApiError(
+        503,
+        "rp_attestation_unavailable",
+        "The attestation issuer status URI is invalid.",
+      );
+    }
+    let statusUrl: URL;
+    try {
+      statusUrl = new URL(raw.attestation_status_uri);
+    } catch {
+      throw new BrokerApiError(
+        503,
+        "rp_attestation_unavailable",
+        "The attestation issuer status URI is invalid.",
+      );
+    }
+    if (statusUrl.origin !== issuerOrigin) {
+      throw new BrokerApiError(
+        503,
+        "rp_attestation_unavailable",
+        "The attestation issuer status URI is not same-origin.",
+      );
+    }
+    attestationStatusUri = raw.attestation_status_uri;
+  }
+
+  return {
+    jwksUri: raw.jwks_uri,
+    attestationStatusUri,
+  };
 }
 
 async function remoteAttestationStatus(
   config: BrokerConfig,
   claims: RpAttestationClaims,
 ): Promise<AttestationStatusClaims["status"]> {
-  const statusUrl = `${claims.iss}/api/broker/attestation-status?jti=${encodeURIComponent(
-    claims.jti,
-  )}`;
+  const metadata = await fetchRemoteBrokerMetadata(config, claims.iss);
+  const statusUrl = new URL(metadata.attestationStatusUri);
+  statusUrl.searchParams.set("jti", claims.jti);
   let response;
   try {
-    response = await safeFetch(statusUrl, {
+    response = await safeFetch(statusUrl.toString(), {
       headers: { accept: "application/json" },
       allowLoopback: config.allowLoopback,
     });
@@ -643,10 +682,9 @@ async function remoteAttestationStatus(
     );
   }
 
-  const jwksUri = await fetchRemoteJwksUri(config, claims.iss);
   let verified;
   try {
-    verified = await verifyCompactJwsWithJwks(raw.status_jwt, jwksUri, {
+    verified = await verifyCompactJwsWithJwks(raw.status_jwt, metadata.jwksUri, {
       typ: ATTESTATION_STATUS_TYP,
       issuer: claims.iss,
       audience: PROTOCOL_AUDIENCE,
@@ -784,6 +822,14 @@ async function verifyAttestationForPolicy(
   summary.source = verified.source;
   summary.verified = true;
 
+  if (claims.exp <= nowEpoch || claims.iat > nowEpoch + 60) {
+    throw new BrokerApiError(
+      403,
+      "rp_attestation_inactive",
+      "The attestation is expired or not yet valid.",
+    );
+  }
+
   if (claims.rp.origin !== providerOrigin) {
     throw new BrokerApiError(
       401,
@@ -799,9 +845,9 @@ async function verifyAttestationForPolicy(
     );
   }
 
-  let sourceOrigin: string;
+  let sourceUrl: URL;
   try {
-    sourceOrigin = new URL(source.uri).origin;
+    sourceUrl = new URL(source.uri);
   } catch {
     throw new BrokerApiError(
       401,
@@ -810,7 +856,7 @@ async function verifyAttestationForPolicy(
     );
   }
   if (source.mode === "broker") {
-    if (sourceOrigin !== claims.iss) {
+    if (sourceUrl.origin !== claims.iss) {
       throw new BrokerApiError(
         401,
         "rp_attestation_invalid",
@@ -818,9 +864,13 @@ async function verifyAttestationForPolicy(
       );
     }
   } else {
-    const providerHost = new URL(providerOrigin).hostname;
-    const sourceHost = new URL(source.uri).hostname;
-    if (sourceHost !== providerHost && !sourceHost.endsWith(`.${providerHost}`)) {
+    const providerUrl = new URL(providerOrigin);
+    const sameOrigin = sourceUrl.origin === providerUrl.origin;
+    const sameSchemePortSubdomain =
+      sourceUrl.protocol === providerUrl.protocol &&
+      sourceUrl.port === providerUrl.port &&
+      sourceUrl.hostname.endsWith(`.${providerUrl.hostname}`);
+    if (!sameOrigin && !sameSchemePortSubdomain) {
       throw new BrokerApiError(
         401,
         "rp_attestation_invalid",

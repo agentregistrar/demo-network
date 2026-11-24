@@ -249,9 +249,13 @@ export function randomHex(byteLength: number): string {
 }
 
 /**
- * Derives a stable UUID-shaped human id for this provider account. The sandbox
- * `hum_*` assertion id must never become a Contract E `human.id`; the derived
- * UUID is stable for `(broker_issuer, agent_id, audience)` and stored once.
+ * Fallback that derives a stable UUID-shaped human id for this provider
+ * account when `claims.human.id` is not already a UUID (e.g., sandbox `hum_*`
+ * assertion ids, which must never become a Contract E `human.id`). When
+ * `claims.human.id` already matches `UUID_PATTERN` (e.g., production
+ * `https://agentregistrar.dev` assertions), `completeSignup` preserves it
+ * directly instead of calling this fallback. The derived UUID is stable for
+ * `(broker_issuer, agent_id, audience)` and stored once.
  */
 export async function deriveHumanId(
   config: ProviderConfig,
@@ -664,13 +668,16 @@ async function completeSignup(
   );
   let resolution: "created" | "existing";
   if (account === null) {
+    const humanId = UUID_PATTERN.test(claims.human.id)
+      ? claims.human.id
+      : await deriveHumanId(config, claims.agent.id);
     const candidate: AccountRow = {
       id: `acct_${newUlid()}`,
       agent_id: claims.agent.id,
       broker_issuer: config.brokerIssuer,
       audience: config.audience,
       agent_name: claims.agent.name,
-      human_id: await deriveHumanId(config, claims.agent.id),
+      human_id: humanId,
       human_email: claims.human.email,
       accepted_tos_version: terms.version,
       accepted_tos_sha256: terms.sha256,

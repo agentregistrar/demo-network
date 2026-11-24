@@ -183,6 +183,16 @@ export async function handleAbuseReport(
   if (nowSeconds < iat - CLOCK_SKEW_SECONDS || nowSeconds > exp) {
     return invalidReport("The abuse report is expired or not yet valid.");
   }
+  if (
+    attestation.exp <= nowSeconds ||
+    attestation.iat > nowSeconds + CLOCK_SKEW_SECONDS ||
+    iat < attestation.iat - CLOCK_SKEW_SECONDS ||
+    iat > attestation.exp
+  ) {
+    return invalidReport(
+      "The provider attestation is expired or not valid for this report.",
+    );
+  }
 
   const agentId = requireString(report.agent_id, "agent_id", 128);
   if (!AGENT_ID_PATTERN.test(agentId)) {

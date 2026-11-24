@@ -330,8 +330,8 @@ function landingPage(
         null,
         "Active terms version: ",
         jsx("code", null, terms.version),
-        " · Default version hash: ",
-        jsx("code", null, DEFAULT_TERMS_SHA256),
+        playground ? null : " · Default version hash: ",
+        playground ? null : jsx("code", null, DEFAULT_TERMS_SHA256),
       ),
       jsx(
         "p",

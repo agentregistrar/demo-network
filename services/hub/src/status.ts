@@ -1,9 +1,10 @@
 /**
  * Bounded live status for all seven demo hosts.
  *
- * Every probe goes through the SSRF-safe fetcher with a five-second timeout and
- * a 64 KiB body cap. Results are cached in-isolate for ten seconds. Signatures
- * are never verified here: status is a reachability and document-shape check,
+ * Peer host probes go through the SSRF-safe fetcher with a five-second timeout
+ * and a 64 KiB body cap, while Hub reports itself directly without an outbound
+ * self-request. Results are cached in-isolate for ten seconds. Signatures are
+ * never verified here: status is a reachability and document-shape check,
  * never an authorization decision.
  */
 import { safeFetch } from "@demo-network/shared-protocol";
@@ -126,24 +127,21 @@ function statusFrom(healthy: boolean, auxiliaryOk: boolean): TargetProbeStatus {
   return auxiliaryOk ? "up" : "degraded";
 }
 
-async function probeHub(
-  config: HubConfig,
-): Promise<HostStatus> {
-  const startedAt = Date.now();
-  const health = await probeJson(`${config.origin}/health`, config.allowLoopback);
-  const healthy = healthOk(health);
+/**
+ * Returns Hub's own status directly without an outbound self-probe, avoiding
+ * Cloudflare Workers same-zone subrequest loop/522 errors on Custom Domains.
+ */
+function probeHub(config: HubConfig): HostStatus {
   return {
     label: "Demo Hub",
-    role: healthRole(health) ?? "hub",
+    role: "hub",
     origin: config.origin,
-    status: healthy ? "up" : "unreachable",
-    health_ok: healthy,
-    latency_ms: Date.now() - startedAt,
+    status: "up",
+    health_ok: true,
+    latency_ms: 0,
     attestation_mode: null,
-    detail: {},
-    error: healthy
-      ? null
-      : health.error ?? `Health probe returned HTTP ${health.status}.`,
+    detail: { self: true },
+    error: null,
   };
 }
 

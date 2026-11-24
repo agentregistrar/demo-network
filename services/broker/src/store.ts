@@ -143,7 +143,10 @@ export interface PruneCounts {
   sandbox_agents: number;
   mcp_tokens: number;
   virtual_inbox: number;
+  tos_acceptances: number;
   ephemeral_providers: number;
+  provider_keys: number;
+  attestations: number;
   rate_limits: number;
 }
 
@@ -899,12 +902,29 @@ export async function pruneExpiredSandboxData(
     `DELETE FROM virtual_inbox
       WHERE session_id NOT IN (SELECT id FROM sandbox_sessions)`,
   );
+  const tosAcceptances = await run(
+    db,
+    `DELETE FROM tos_acceptances
+      WHERE session_id NOT IN (SELECT id FROM sandbox_sessions)`,
+  );
   const ephemeralProviders = await run(
     db,
     `DELETE FROM providers
       WHERE is_ephemeral = 1
         AND expires_at IS NOT NULL
         AND expires_at <= ?`,
+    [nowEpochSeconds],
+  );
+  const providerKeysDeleted = await run(
+    db,
+    `DELETE FROM provider_keys
+      WHERE provider_id NOT IN (SELECT id FROM providers)`,
+  );
+  const attestationsDeleted = await run(
+    db,
+    `DELETE FROM attestations
+      WHERE expires_at <= ?
+        AND provider_id NOT IN (SELECT id FROM providers)`,
     [nowEpochSeconds],
   );
   const rateLimits = await run(
@@ -918,7 +938,10 @@ export async function pruneExpiredSandboxData(
     sandbox_agents: sandboxAgents,
     mcp_tokens: mcpTokens,
     virtual_inbox: virtualInbox,
+    tos_acceptances: tosAcceptances,
     ephemeral_providers: ephemeralProviders,
+    provider_keys: providerKeysDeleted,
+    attestations: attestationsDeleted,
     rate_limits: rateLimits,
   };
 }

@@ -21,11 +21,13 @@
       "database_id": "REPLACE_WITH_D1_DATABASE_ID"
     }
   ],
-  "crons": ["*/5 * * * *"],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "vars": {
     "PROVIDER_VARIANT": "playground",
     "PROVIDER_ORIGIN": "https://playground.agentregistrar.dev",
-    "PROVIDER_AUDIENCE": "demo-reference",
+    "PROVIDER_AUDIENCE": "playground",
     "PROVIDER_NAME": "Agent Registrar Playground Provider",
     "PROVIDER_CONTACT": "security@agentregistrar.dev",
     "BROKER_ISSUER": "https://agentregistrar.dev",

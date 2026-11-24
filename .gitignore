@@ -8,7 +8,7 @@ dist/
 # Cloudflare / Workers
 .wrangler/
 .dev.vars
-wrangler.deploy.jsonc
+wrangler*.deploy.jsonc
 
 # Environment and secrets
 .env

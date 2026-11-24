@@ -12,6 +12,7 @@
  *   - Sandbox MCP tokens
  *   - Reference-provider session tokens
  *   - a tracked `.env.secrets`
+ *   - a tracked `wrangler*.deploy.jsonc`
  *
  * The scan is fail-closed: every tracked file is read as raw bytes (NUL bytes
  * included, decoded as latin1 so the ASCII patterns still match), and a
@@ -75,6 +76,10 @@ function main() {
     const base = path.split("/").pop() ?? path;
     if (base === ".env.secrets") {
       findings.push({ path, line: 1, rule: "tracked .env.secrets" });
+      continue;
+    }
+    if (/^wrangler.*\.deploy\.jsonc$/.test(base)) {
+      findings.push({ path, line: 1, rule: "tracked wrangler deploy config" });
       continue;
     }
 
