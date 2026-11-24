@@ -11,7 +11,12 @@
   },
   "scripts": {
     "typecheck": "pnpm -r run typecheck",
-    "build": "pnpm -r run build"
+    "build": "pnpm -r run build",
+    "dev": "node scripts/dev.mjs",
+    "bootstrap:local": "node scripts/local-bootstrap.ts",
+    "smoke": "bash scripts/smoke.sh",
+    "secrets:generate": "node scripts/generate-secrets.ts",
+    "security:check": "node scripts/check-secrets.mjs"
   },
   "devDependencies": {
     "@demo-network/shared-protocol": "workspace:*",

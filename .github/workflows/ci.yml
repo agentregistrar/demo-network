@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, build, and live smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Secret scan
+        run: pnpm security:check
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Boot the seven-service network
+        run: |
+          set -euo pipefail
+          nohup pnpm dev > /tmp/demo-network-dev.log 2>&1 &
+          echo "$!" > /tmp/demo-network-dev.pid
+
+          for _ in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:4100/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          for _ in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:4112/.well-known/agent-rp-attestation.json >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          if ! curl -sf http://127.0.0.1:4100/health >/dev/null; then
+            echo "Hub did not become healthy." >&2
+            cat /tmp/demo-network-dev.log >&2
+            exit 1
+          fi
+          sleep 2
+
+      - name: Run end-to-end smoke
+        run: bash scripts/smoke.sh
+
+      - name: Stop the seven-service network
+        if: always()
+        run: |
+          if [ -f /tmp/demo-network-dev.pid ]; then
+            kill "$(cat /tmp/demo-network-dev.pid)" 2>/dev/null || true
+          fi
+          sleep 2
+          pkill -f 'scripts/dev.mjs' 2>/dev/null || true
+          pkill -f 'src/node.ts' 2>/dev/null || true
+
+      - name: Upload dev log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-network-dev-log
+          path: /tmp/demo-network-dev.log
+          if-no-files-found: ignore
+
+  compose-smoke:
+    name: Docker Compose smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate local secrets
+        run: pnpm secrets:generate
+
+      - name: Prepare .env for Compose
+        run: cp .env.secrets .env
+
+      - name: Build and start the Compose stack
+        run: docker compose up -d --build
+
+      - name: Wait for bootstrap to exit 0
+        run: |
+          set -euo pipefail
+          if ! docker compose wait bootstrap; then
+            echo "bootstrap did not exit 0." >&2
+            docker compose logs --no-color bootstrap >&2 || true
+            exit 1
+          fi
+
+      - name: Wait for all seven health endpoints
+        run: |
+          set -euo pipefail
+          for port in 4100 4101 4102 4103 4111 4112 4113; do
+            ready=0
+            for _ in $(seq 1 120); do
+              if curl -sf "http://127.0.0.1:${port}/health" >/dev/null; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$ready" -ne 1 ]; then
+              echo "Port ${port} did not become healthy." >&2
+              docker compose ps >&2 || true
+              exit 1
+            fi
+          done
+
+      - name: Run end-to-end smoke
+        run: bash scripts/smoke.sh
+
+      - name: Compose logs
+        if: always()
+        run: docker compose logs --no-color || true
+
+      - name: Tear down the Compose stack
+        if: always()
+        run: docker compose down -v || true
