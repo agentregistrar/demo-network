@@ -27,7 +27,9 @@ import {
   runScenario,
 } from "./scenarios.ts";
 import { getNetworkStatus } from "./status.ts";
-import { renderHomePage, renderWorkbenchPage } from "./views/home.tsx";
+import { registerWorkbenchRoutes } from "./workbench.ts";
+import { renderHomePage } from "./views/home.tsx";
+import { renderWorkbenchPage } from "./views/workbench.tsx";
 
 const HEALTH_PATH = "/health";
 const STATUS_PATH = "/api/status";
@@ -76,7 +78,10 @@ export function createHubApp(config: HubConfig): Hono {
   );
 
   app.get("/workbench", (c) =>
-    htmlPage(c, renderWorkbenchPage(config), { indexable: true }),
+    htmlPage(c, renderWorkbenchPage(config), {
+      indexable: true,
+      allowInlineScript: true,
+    }),
   );
 
   app.get(STATUS_PATH, async (c) => {
@@ -116,6 +121,8 @@ export function createHubApp(config: HubConfig): Hono {
     const result = await runScenario(config, parsed.data.scenario);
     return jsonNoStore(c, result);
   });
+
+  registerWorkbenchRoutes(app, config);
 
   app.notFound((c) => {
     return applyNoIndex(
