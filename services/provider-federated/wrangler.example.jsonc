@@ -1,0 +1,36 @@
+// Cloudflare Workers template for the federated demo provider.
+//
+// Copy to `wrangler.deploy.jsonc` (gitignored) and fill in the D1 database id.
+// Never commit account ids, database ids, private JWKs, or API keys.
+//
+// The scheduled cron runs every six hours: it renews the provider-managed
+// Contract G attestation from Broker Beta, retries pending signup receipts,
+// and prunes 24-hour demo data.
+//
+// Secrets (set with `wrangler secret put`, never in `vars`):
+//   BETA_PROVIDER_API_KEY  Broker Beta provider API key for /api/provider/v1/attestation
+//   RP_PRIVATE_JWK         Ed25519 private JWK (JSON) for Contract E receipts
+//   ORIGIN_VERIFY_TOKEN    Origin challenge served at /.well-known/agent-signup-verify.txt
+//   DEMO_ADMIN_TOKEN       operator-only bearer token for /api/admin/refresh-attestation
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentregistrar-demo-provider-federated-example",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agentregistrar-demo-provider-federated-example",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "crons": ["0 */6 * * *"],
+  "vars": {
+    "PROVIDER_ORIGIN": "https://federated.agentregistrardemorp.com",
+    "PROVIDER_AUDIENCE": "demo-federated",
+    "ASSERTION_BROKER_ISSUER": "https://alpha.agentregistrardemobroker.com",
+    "ATTESTATION_BROKER_ISSUER": "https://beta.agentregistrardemobroker.com",
+    "RP_KEY_ID": "fed-key-1",
+    "SANDBOX_ALLOW_LOOPBACK": "false"
+  }
+}

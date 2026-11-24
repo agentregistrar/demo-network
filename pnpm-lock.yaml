@@ -74,6 +74,33 @@ importers:
         specifier: ^3.25.76
         version: 3.25.76
 
+  services/provider-federated:
+    dependencies:
+      '@agentregistrar/discovery':
+        specifier: 2.3.0
+        version: 2.3.0
+      '@demo-network/demo-ui':
+        specifier: workspace:*
+        version: link:../../packages/demo-ui
+      '@demo-network/shared-protocol':
+        specifier: workspace:*
+        version: link:../../packages/shared-protocol
+      '@demo-network/sqlite':
+        specifier: workspace:*
+        version: link:../../packages/sqlite
+      '@hono/node-server':
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.21)
+      hono:
+        specifier: ^4.13.21
+        version: 4.13.21
+      jose:
+        specifier: ^6.2.18
+        version: 6.2.18
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+
   services/provider-reference:
     dependencies:
       '@agentregistrar/discovery':
@@ -100,6 +127,27 @@ importers:
       zod:
         specifier: ^3.25.76
         version: 3.25.76
+
+  services/provider-unverified:
+    dependencies:
+      '@agentregistrar/discovery':
+        specifier: 2.3.0
+        version: 2.3.0
+      '@demo-network/demo-ui':
+        specifier: workspace:*
+        version: link:../../packages/demo-ui
+      '@demo-network/shared-protocol':
+        specifier: workspace:*
+        version: link:../../packages/shared-protocol
+      '@demo-network/sqlite':
+        specifier: workspace:*
+        version: link:../../packages/sqlite
+      '@hono/node-server':
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.21)
+      hono:
+        specifier: ^4.13.21
+        version: 4.13.21
 
 packages:
 

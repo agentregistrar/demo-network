@@ -1,0 +1,27 @@
+// Cloudflare Workers template for the minimal unverified demo provider.
+//
+// Copy to `wrangler.deploy.jsonc` (gitignored) and fill in the D1 database id.
+// Never commit account ids or database ids.
+//
+// This provider deliberately has no broker account, no signing key, and no
+// secrets. The scheduled cron prunes 24-hour demo data hourly.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentregistrar-demo-provider-unverified-example",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agentregistrar-demo-provider-unverified-example",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "crons": ["0 * * * *"],
+  "vars": {
+    "PROVIDER_ORIGIN": "https://unverified.agentregistrardemorp.com",
+    "PROVIDER_AUDIENCE": "demo-unverified",
+    "BROKER_ISSUER": "https://alpha.agentregistrardemobroker.com",
+    "SANDBOX_ALLOW_LOOPBACK": "false"
+  }
+}

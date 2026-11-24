@@ -1,0 +1,32 @@
+{
+  "name": "@demo-network/provider-unverified",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Minimal zero-broker-account conformant Agent Identity Protocol v2.3.0 provider (Cloudflare Worker + Node 22 entrypoints).",
+  "exports": {
+    ".": {
+      "types": "./src/app.ts",
+      "default": "./src/app.ts"
+    }
+  },
+  "files": [
+    "src",
+    "migrations"
+  ],
+  "scripts": {
+    "dev": "node src/node.ts",
+    "start": "node src/node.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@agentregistrar/discovery": "2.3.0",
+    "@demo-network/demo-ui": "workspace:*",
+    "@demo-network/shared-protocol": "workspace:*",
+    "@demo-network/sqlite": "workspace:*",
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.21"
+  }
+}
