@@ -10,6 +10,9 @@
 import { z } from "zod";
 
 import {
+  AUTH_MD_CLAIM_GRANT_TYPE,
+  ID_JAG_ASSERTION_TYPE,
+  JWT_BEARER_GRANT_TYPE,
   decodeJwtUnverified,
   safeFetch,
   safePost,
@@ -37,6 +40,7 @@ export const SCENARIO_IDS = [
   "unverified-policy",
   "day2-lifecycle",
   "abuse-kill-switch",
+  "auth-md-interop",
 ] as const;
 
 export type ScenarioId = (typeof SCENARIO_IDS)[number];
@@ -113,6 +117,20 @@ export const SCENARIO_CATALOG: readonly ScenarioDefinition[] = [
       "Suspension notice written to the virtual inbox",
     ],
   },
+  {
+    id: "auth-md-interop",
+    title: "auth.md + ID-JAG interop",
+    summary:
+      "Broker Alpha bridges sandbox agents into an auth.md v0.6.0 / ID-JAG provider across consent, zero-click JIT signup, claim confirmation, auth_time re-auth, service_auth fallback, SET revocation, and /auth.md reverse discovery.",
+    proves: [
+      "1-click human approval before ES256 ID-JAG minting and ToS hash ladder (op_tos_uri on/off)",
+      "401 interaction_required claim ceremony upgrading to zero-click ID-JAG",
+      "401 login_required on stale auth_time resolved by broker re-auth",
+      "400 issuer_not_enabled fallback to service_auth",
+      "Kill-switch SET revocation invalidating bearer tokens and refresh assertions",
+      "Reference Provider /auth.md reverse discovery to /.well-known/agent-signup.json",
+    ],
+  },
 ];
 
 export const RunScenarioBodySchema = z
@@ -176,6 +194,7 @@ interface StepSpec {
   method: "GET" | "POST" | "PATCH";
   url: string;
   body?: unknown;
+  formBody?: Record<string, string>;
   headers?: Record<string, string>;
   accept?: string;
   expectedStatus: readonly number[];
@@ -407,13 +426,22 @@ async function httpStep(
     accept: spec.accept ?? "application/json",
     ...(spec.headers ?? {}),
   };
-  if (spec.body !== undefined) headers["content-type"] = "application/json";
+  if (spec.formBody !== undefined) {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+  } else if (spec.body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
 
   const requestPreview = {
     method: spec.method,
     url: spec.url,
     headers: previewHeaders(headers),
-    body: spec.body === undefined ? undefined : redactValue(spec.body),
+    body:
+      spec.formBody !== undefined
+        ? redactValue(spec.formBody)
+        : spec.body === undefined
+          ? undefined
+          : redactValue(spec.body),
   };
 
   let response;
@@ -421,6 +449,14 @@ async function httpStep(
     if (spec.method === "GET") {
       response = await safeFetch(spec.url, {
         headers,
+        allowLoopback: config.allowLoopback,
+        timeoutMs: OUTBOUND_TIMEOUT_MS,
+      });
+    } else if (spec.formBody !== undefined) {
+      response = await safeFetch(spec.url, {
+        method: spec.method,
+        headers,
+        body: new URLSearchParams(spec.formBody).toString(),
         allowLoopback: config.allowLoopback,
         timeoutMs: OUTBOUND_TIMEOUT_MS,
       });
@@ -567,7 +603,11 @@ class ScenarioRunner {
     return httpStep(this.config, this.steps, spec);
   }
 
-  async createSandbox(): Promise<{ sessionId: string; agentId: string }> {
+  async createSandbox(): Promise<{
+    sessionId: string;
+    agentId: string;
+    humanEmail: string;
+  }> {
     const result = await this.http({
       id: "create-sandbox-session",
       title: "Create a fresh disposable sandbox session",
@@ -592,7 +632,8 @@ class ScenarioRunner {
     const agent = requestRecord(body.agent, "sandbox agent object");
     this.sessionId = requiredString(session, "session_id");
     this.agentId = requiredString(agent, "agent_id");
-    return { sessionId: this.sessionId, agentId: this.agentId };
+    const humanEmail = requiredString(session, "human_email");
+    return { sessionId: this.sessionId, agentId: this.agentId, humanEmail };
   }
 
   async inboxStep(options: {
@@ -1621,6 +1662,760 @@ async function runAbuseKillSwitch(
 }
 
 /* ------------------------------------------------------------------------- */
+/* Scenario 6: auth-md-interop                                               */
+/* ------------------------------------------------------------------------- */
+
+const AUTHMD_ADMIN_CONFIG_PATH = "/api/admin/config";
+
+function errorFieldString(body: unknown, key: string): string {
+  const record = requestRecord(body, "error response");
+  const errorObj = requestRecord(record.error, "error payload");
+  return requiredString(errorObj, key);
+}
+
+async function resetAuthMdAdminConfig(config: HubConfig): Promise<void> {
+  try {
+    await safePost(
+      `${config.authmd}${AUTHMD_ADMIN_CONFIG_PATH}`,
+      { reset: true },
+      {
+        headers: adminHeaders(config),
+        allowLoopback: config.allowLoopback,
+        timeoutMs: OUTBOUND_TIMEOUT_MS,
+      },
+    );
+  } catch {
+    // Best-effort cleanup so repeated runs start from default provider config.
+  }
+}
+
+async function runAuthMdInterop(
+  runner: ScenarioRunner,
+): Promise<ScenarioRunResult> {
+  const config = runner.config;
+  const { sessionId, agentId, humanEmail: humanEmail1 } =
+    await runner.createSandbox();
+
+  try {
+    // 1. Consent + Zero-click ID-JAG JIT signup (with & without op_tos_uri)
+    const initialMint = await runner.http({
+      id: "authmd-mint-unapproved",
+      title: "Attempt an auth.md mint before human approval",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(sessionId, agentId, config.authmd, "signup"),
+      expectedStatus: [403],
+      expectedCode: "auth_md_approval_required",
+      expect: (result) => {
+        const err = asRecord(asRecord(result.body)?.error);
+        return typeof err?.approval_url === "string" && err.approval_url !== "";
+      },
+      success:
+        "Broker Alpha discovered auth.md metadata on the provider and failed closed with auth_md_approval_required and a 1-click approval URL.",
+      failureHint:
+        "Broker Alpha was expected to require 1-click approval for an unverified auth.md service.",
+    });
+    const approvalUrl1 = errorFieldString(initialMint.body, "approval_url");
+
+    await runner.http({
+      id: "authmd-approve-session1",
+      title: "Approve the auth.md service for session 1",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: approvalUrl1,
+      body: { action: "approve" },
+      expectedStatus: [200],
+      expect: (result) => asRecord(result.body)?.status === "approved",
+      success:
+        "The simulated human approved the auth.md service and stamped a fresh auth_time on session 1.",
+      failureHint: "The auth.md service approval was not recorded.",
+    });
+
+    const minted1 = await runner.http({
+      id: "authmd-mint-id-jag",
+      title: "Mint an ES256 ID-JAG after approval",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(sessionId, agentId, config.authmd, "signup"),
+      expectedStatus: [200],
+      expect: (result) => {
+        const body = asRecord(result.body);
+        const header = asRecord(body?.decoded_header);
+        return (
+          body !== null &&
+          body.protocol === "auth.md" &&
+          body.tos_status === "hashed" &&
+          asRecord(body.signup_request) !== null &&
+          asRecord(body.auth_md) !== null &&
+          typeof body.assertion === "string" &&
+          header?.alg === "ES256"
+        );
+      },
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.assertion) ?? undefined,
+      success:
+        "Broker Alpha hashed op_tos_uri, logged the ToS receipt, and signed an ES256 oauth-id-jag+jwt assertion with signup_request.",
+      failureHint: "Broker Alpha did not mint a valid auth.md ES256 ID-JAG.",
+    });
+    const assertion1 = requiredString(
+      requestRecord(minted1.body, "auth.md mint"),
+      "assertion",
+    );
+
+    const identity1 = await runner.http({
+      id: "authmd-jit-signup",
+      title: "Execute zero-click ID-JAG signup at /agent/identity",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity`,
+      body: {
+        type: "identity_assertion",
+        assertion_type: ID_JAG_ASSERTION_TYPE,
+        assertion: assertion1,
+      },
+      expectedStatus: [200],
+      expect: (result) => {
+        const body = asRecord(result.body);
+        return (
+          body !== null &&
+          body.registration_type === "identity_assertion" &&
+          typeof body.identity_assertion === "string"
+        );
+      },
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.identity_assertion) ?? undefined,
+      success:
+        "auth.md Provider verified Alpha's ES256 ID-JAG via JWKS, JIT-provisioned the user and delegation, and returned a service-signed identity_assertion.",
+      failureHint: "Zero-click ID-JAG signup at /agent/identity failed.",
+    });
+    const session1ServiceAssertion = requiredString(
+      requestRecord(identity1.body, "auth.md identity response"),
+      "identity_assertion",
+    );
+
+    const token1 = await runner.http({
+      id: "authmd-token-exchange",
+      title: "Exchange service assertion for an access token",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/oauth2/token`,
+      formBody: {
+        grant_type: JWT_BEARER_GRANT_TYPE,
+        assertion: session1ServiceAssertion,
+      },
+      expectedStatus: [200],
+      expect: (result) =>
+        typeof asRecord(result.body)?.access_token === "string",
+      success:
+        "auth.md Provider exchanged the service identity_assertion via jwt-bearer form grant for a Bearer access_token.",
+      failureHint: "OAuth2 jwt-bearer token exchange failed.",
+    });
+    const session1AccessToken = requiredString(
+      requestRecord(token1.body, "token response"),
+      "access_token",
+    );
+
+    await runner.http({
+      id: "authmd-protected-resource",
+      title: "Call /api/resource with the Bearer access token",
+      actor: "auth.md Provider",
+      method: "GET",
+      url: `${config.authmd}/api/resource`,
+      headers: { authorization: `Bearer ${session1AccessToken}` },
+      expectedStatus: [200],
+      expect: (result) =>
+        asRecord(asRecord(result.body)?.credential) !== null,
+      success:
+        "auth.md Provider accepted the Bearer access_token on /api/resource.",
+      failureHint: "The protected resource call did not succeed.",
+    });
+
+    await runner.http({
+      id: "authmd-disable-op-tos-uri",
+      title: "Disable op_tos_uri advertisement on auth.md Provider",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}${AUTHMD_ADMIN_CONFIG_PATH}`,
+      headers: adminHeaders(config),
+      body: { advertise_op_tos_uri: false },
+      expectedStatus: [200],
+      expect: (result) =>
+        asRecord(result.body)?.advertise_op_tos_uri === false,
+      success:
+        "auth.md Provider stopped advertising op_tos_uri in AS metadata.",
+      failureHint: "Failed to toggle advertise_op_tos_uri off.",
+    });
+
+    await runner.http({
+      id: "authmd-mint-without-tos",
+      title: "Mint ID-JAG when op_tos_uri is not published",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(sessionId, agentId, config.authmd, "signup"),
+      expectedStatus: [200],
+      expect: (result) => {
+        const body = asRecord(result.body);
+        const claims = asRecord(body?.decoded_claims);
+        return (
+          body !== null &&
+          body.protocol === "auth.md" &&
+          body.tos_status === "not_published" &&
+          claims !== null &&
+          claims.delegation === undefined
+        );
+      },
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.assertion) ?? undefined,
+      success:
+        "Broker Alpha omitted the delegation claim and reported tos_status: not_published when op_tos_uri was absent.",
+      failureHint:
+        "Broker Alpha did not handle an absent op_tos_uri cleanly.",
+    });
+
+    await runner.http({
+      id: "authmd-restore-op-tos-uri",
+      title: "Restore op_tos_uri advertisement on auth.md Provider",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}${AUTHMD_ADMIN_CONFIG_PATH}`,
+      headers: adminHeaders(config),
+      body: { advertise_op_tos_uri: true },
+      expectedStatus: [200],
+      expect: (result) =>
+        asRecord(result.body)?.advertise_op_tos_uri === true,
+      success: "Restored op_tos_uri advertisement on auth.md Provider.",
+      failureHint: "Failed to restore advertise_op_tos_uri.",
+    });
+
+    // 2. Pre-seeded email 401 interaction_required -> claim completion -> zero-click 200
+    const session2Res = await runner.http({
+      id: "authmd-create-session2",
+      title: "Create a second disposable session for claim testing",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${SESSIONS_PATH}`,
+      body: {},
+      expectedStatus: [200],
+      expect: (result) => {
+        const body = asRecord(result.body);
+        return (
+          asRecord(body?.session) !== null && asRecord(body?.agent) !== null
+        );
+      },
+      success:
+        "Broker Alpha created a second disposable sandbox session for the pre-seeded user claim flow.",
+      failureHint: "Could not create second sandbox session.",
+    });
+    const session2Body = requestRecord(session2Res.body, "session 2 response");
+    const session2Obj = requestRecord(session2Body.session, "session 2 object");
+    const agent2Obj = requestRecord(session2Body.agent, "agent 2 object");
+    const session2Id = requiredString(session2Obj, "session_id");
+    const agent2Id = requiredString(agent2Obj, "agent_id");
+    const humanEmail2 = requiredString(session2Obj, "human_email");
+
+    const session2Unapproved = await runner.http({
+      id: "authmd-mint-session2-unapproved",
+      title: "Request approval for session 2 on auth.md Provider",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(session2Id, agent2Id, config.authmd, "signup"),
+      expectedStatus: [403],
+      expectedCode: "auth_md_approval_required",
+      success:
+        "Broker Alpha returned auth_md_approval_required for session 2.",
+      failureHint: "Expected auth_md_approval_required for session 2.",
+    });
+    const approvalUrl2 = errorFieldString(
+      session2Unapproved.body,
+      "approval_url",
+    );
+
+    await runner.http({
+      id: "authmd-approve-session2",
+      title: "Approve the auth.md service for session 2",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: approvalUrl2,
+      body: { action: "approve" },
+      expectedStatus: [200],
+      expect: (result) => asRecord(result.body)?.status === "approved",
+      success: "Approved auth.md Provider for session 2.",
+      failureHint: "Failed to approve auth.md Provider for session 2.",
+    });
+
+    await runner.http({
+      id: "authmd-seed-existing-user",
+      title: "Pre-seed session 2 human email without a delegation",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}${AUTHMD_ADMIN_CONFIG_PATH}`,
+      headers: adminHeaders(config),
+      body: {
+        seed_existing_user: { email: humanEmail2, name: "Seeded User" },
+      },
+      expectedStatus: [200],
+      expect: (result) =>
+        typeof asRecord(result.body)?.seeded_user_id === "string",
+      success:
+        "auth.md Provider pre-seeded an existing user for session 2's email with no broker delegation.",
+      failureHint: "Failed to seed existing user on auth.md Provider.",
+    });
+
+    const session2Mint = await runner.http({
+      id: "authmd-mint-session2",
+      title: "Mint ID-JAG for session 2",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(session2Id, agent2Id, config.authmd, "signup"),
+      expectedStatus: [200],
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.assertion) ?? undefined,
+      success: "Broker Alpha signed an ES256 ID-JAG for session 2.",
+      failureHint: "Failed to mint ID-JAG for session 2.",
+    });
+    const assertion2 = requiredString(
+      requestRecord(session2Mint.body, "session 2 mint"),
+      "assertion",
+    );
+
+    const interactionRequired = await runner.http({
+      id: "authmd-interaction-required",
+      title: "Present session 2 ID-JAG against pre-seeded account",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity`,
+      body: {
+        type: "identity_assertion",
+        assertion_type: ID_JAG_ASSERTION_TYPE,
+        assertion: assertion2,
+      },
+      expectedStatus: [401],
+      expectedCode: "interaction_required",
+      expect: (result) => {
+        const body = asRecord(result.body);
+        const claim = asRecord(body?.claim);
+        return (
+          typeof body?.claim_token === "string" &&
+          typeof claim?.user_code === "string"
+        );
+      },
+      success:
+        "auth.md Provider detected an existing account without delegation and returned 401 interaction_required with a claim_token and user_code.",
+      failureHint:
+        "Expected 401 interaction_required for pre-seeded email without delegation.",
+    });
+    const interactionBody = requestRecord(
+      interactionRequired.body,
+      "interaction_required response",
+    );
+    const claimToken = requiredString(interactionBody, "claim_token");
+    const claimObj = requestRecord(interactionBody.claim, "claim object");
+    const userCode = requiredString(claimObj, "user_code");
+
+    await runner.http({
+      id: "authmd-complete-claim",
+      title: "Complete the human claim confirmation",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity/claim/complete`,
+      body: { claim_token: claimToken, user_code: userCode },
+      expectedStatus: [200],
+      expect: (result) => asRecord(result.body)?.status === "claimed",
+      success:
+        "auth.md Provider verified the 6-digit user_code and bound the (iss, sub) delegation to the existing account.",
+      failureHint: "Failed to complete the claim confirmation.",
+    });
+
+    await runner.http({
+      id: "authmd-poll-claim-token",
+      title: "Exchange claim_token at /oauth2/token",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/oauth2/token`,
+      formBody: {
+        grant_type: AUTH_MD_CLAIM_GRANT_TYPE,
+        claim_token: claimToken,
+      },
+      expectedStatus: [200],
+      expect: (result) =>
+        typeof asRecord(result.body)?.access_token === "string",
+      success:
+        "auth.md Provider issued an access_token for the completed claim grant.",
+      failureHint: "Claim token exchange failed.",
+    });
+
+    const session2MintRetry = await runner.http({
+      id: "authmd-mint-session2-after-claim",
+      title: "Mint a fresh ID-JAG for session 2 after claim",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(session2Id, agent2Id, config.authmd, "signup"),
+      expectedStatus: [200],
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.assertion) ?? undefined,
+      success: "Broker Alpha signed a fresh ES256 ID-JAG for session 2.",
+      failureHint: "Failed to mint post-claim ID-JAG for session 2.",
+    });
+    const assertion2b = requiredString(
+      requestRecord(session2MintRetry.body, "session 2 post-claim mint"),
+      "assertion",
+    );
+
+    await runner.http({
+      id: "authmd-session2-zero-click",
+      title: "Verify subsequent ID-JAG signup succeeds zero-click",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity`,
+      body: {
+        type: "identity_assertion",
+        assertion_type: ID_JAG_ASSERTION_TYPE,
+        assertion: assertion2b,
+      },
+      expectedStatus: [200],
+      expect: (result) =>
+        typeof asRecord(result.body)?.identity_assertion === "string",
+      success:
+        "Now that delegation exists, session 2's fresh ID-JAG succeeded zero-click with 200 OK.",
+      failureHint:
+        "Subsequent ID-JAG signup for session 2 did not succeed zero-click.",
+    });
+
+    // 3. Stale auth_time (401 login_required) -> broker re-auth -> retry succeeds
+    await runner.http({
+      id: "authmd-age-auth-time",
+      title: "Age session 1 auth_time past max_age",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${SESSIONS_PATH}/${encodeURIComponent(
+        sessionId,
+      )}/auth-time`,
+      body: { age_seconds: 7_200 },
+      expectedStatus: [200],
+      expect: (result) => asRecord(result.body)?.ok === true,
+      success:
+        "Broker Alpha backdated session 1's last_authenticated_at by 7200 seconds.",
+      failureHint: "Failed to age session 1 auth_time.",
+    });
+
+    const staleAuthMint = await runner.http({
+      id: "authmd-mint-stale-auth-time",
+      title: "Mint ID-JAG with stale auth_time",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(sessionId, agentId, config.authmd, "signup"),
+      expectedStatus: [200],
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.assertion) ?? undefined,
+      success:
+        "Broker Alpha signed an ID-JAG carrying the aged auth_time claim.",
+      failureHint: "Failed to mint ID-JAG with stale auth_time.",
+    });
+    const staleAuthAssertion = requiredString(
+      requestRecord(staleAuthMint.body, "stale auth_time mint"),
+      "assertion",
+    );
+
+    await runner.http({
+      id: "authmd-login-required",
+      title: "Present stale-auth_time ID-JAG to /agent/identity",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity`,
+      body: {
+        type: "identity_assertion",
+        assertion_type: ID_JAG_ASSERTION_TYPE,
+        assertion: staleAuthAssertion,
+      },
+      expectedStatus: [401],
+      expectedCode: "login_required",
+      expect: (result) => typeof asRecord(result.body)?.max_age === "number",
+      success:
+        "auth.md Provider rejected the stale auth_time with 401 login_required and reported max_age.",
+      failureHint: "Expected 401 login_required for stale auth_time.",
+    });
+
+    const reauthMint = await runner.http({
+      id: "authmd-request-fresh-auth",
+      title: "Request fresh human authentication from Broker Alpha",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(sessionId, agentId, config.authmd, "signup", {
+        require_fresh_auth: true,
+      }),
+      expectedStatus: [403],
+      expectedCode: "auth_md_reauth_required",
+      expect: (result) => {
+        const err = asRecord(asRecord(result.body)?.error);
+        return typeof err?.approval_url === "string" && err.approval_url !== "";
+      },
+      success:
+        "Broker Alpha returned 403 auth_md_reauth_required with a 1-click re-authentication URL.",
+      failureHint:
+        "Expected 403 auth_md_reauth_required when require_fresh_auth is true.",
+    });
+    const reauthUrl = errorFieldString(reauthMint.body, "approval_url");
+
+    await runner.http({
+      id: "authmd-approve-reauth",
+      title: "Complete 1-click human re-authentication",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: reauthUrl,
+      body: { action: "approve" },
+      expectedStatus: [200],
+      expect: (result) => asRecord(result.body)?.status === "approved",
+      success:
+        "The human confirmed re-authentication, refreshing session 1's auth_time.",
+      failureHint: "Failed to approve re-authentication.",
+    });
+
+    const freshAuthMint = await runner.http({
+      id: "authmd-mint-fresh-auth",
+      title: "Re-mint ID-JAG with refreshed auth_time",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(sessionId, agentId, config.authmd, "signup"),
+      expectedStatus: [200],
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.assertion) ?? undefined,
+      success:
+        "Broker Alpha signed a fresh ID-JAG with an updated auth_time.",
+      failureHint: "Failed to mint ID-JAG after re-authentication.",
+    });
+    const freshAuthAssertion = requiredString(
+      requestRecord(freshAuthMint.body, "fresh auth mint"),
+      "assertion",
+    );
+
+    await runner.http({
+      id: "authmd-retry-after-reauth",
+      title: "Retry /agent/identity with refreshed auth_time",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity`,
+      body: {
+        type: "identity_assertion",
+        assertion_type: ID_JAG_ASSERTION_TYPE,
+        assertion: freshAuthAssertion,
+      },
+      expectedStatus: [200],
+      expect: (result) =>
+        typeof asRecord(result.body)?.identity_assertion === "string",
+      success:
+        "auth.md Provider accepted the refreshed ID-JAG with 200 OK.",
+      failureHint:
+        "ID-JAG signup failed after human re-authentication.",
+    });
+
+    // 4. Untrusted issuer (400 issuer_not_enabled) -> fallback to service_auth
+    await runner.http({
+      id: "authmd-clear-trusted-issuers",
+      title: "Clear trusted_issuers on auth.md Provider",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}${AUTHMD_ADMIN_CONFIG_PATH}`,
+      headers: adminHeaders(config),
+      body: { trusted_issuers: [] },
+      expectedStatus: [200],
+      expect: (result) => {
+        const issuers = asRecord(result.body)?.trusted_issuers;
+        return Array.isArray(issuers) && issuers.length === 0;
+      },
+      success:
+        "auth.md Provider temporarily emptied trusted_issuers to test untrusted-issuer fallback.",
+      failureHint: "Failed to clear trusted_issuers.",
+    });
+
+    const untrustedMint = await runner.http({
+      id: "authmd-mint-for-untrusted-test",
+      title: "Mint an ID-JAG while Alpha is untrusted on the provider",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}${MINT_ASSERTION_PATH}`,
+      body: mintBody(sessionId, agentId, config.authmd, "signup"),
+      expectedStatus: [200],
+      jwtFrom: (result) =>
+        asString(asRecord(result.body)?.assertion) ?? undefined,
+      success: "Broker Alpha minted an ES256 ID-JAG.",
+      failureHint: "Failed to mint ID-JAG for untrusted-issuer test.",
+    });
+    const untrustedIssuerAssertion = requiredString(
+      requestRecord(untrustedMint.body, "untrusted issuer mint"),
+      "assertion",
+    );
+
+    await runner.http({
+      id: "authmd-issuer-not-enabled",
+      title: "Verify /agent/identity rejects untrusted issuer",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity`,
+      body: {
+        type: "identity_assertion",
+        assertion_type: ID_JAG_ASSERTION_TYPE,
+        assertion: untrustedIssuerAssertion,
+      },
+      expectedStatus: [400],
+      expectedCode: "issuer_not_enabled",
+      success:
+        "auth.md Provider rejected Alpha's ID-JAG with 400 issuer_not_enabled.",
+      failureHint:
+        "Expected 400 issuer_not_enabled when trusted_issuers was empty.",
+    });
+
+    await runner.http({
+      id: "authmd-service-auth-fallback",
+      title: "Fall back to service_auth registration",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/agent/identity`,
+      body: { type: "service_auth", login_hint: humanEmail1 },
+      expectedStatus: [200],
+      expect: (result) => {
+        const body = asRecord(result.body);
+        const claim = asRecord(body?.claim);
+        return (
+          body?.registration_type === "service_auth" &&
+          typeof claim?.user_code === "string"
+        );
+      },
+      success:
+        "auth.md Provider initiated a service_auth fallback registration with a claim user_code.",
+      failureHint: "service_auth fallback registration failed.",
+    });
+
+    await runner.http({
+      id: "authmd-restore-trusted-issuers",
+      title: "Restore Broker Alpha in trusted_issuers",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}${AUTHMD_ADMIN_CONFIG_PATH}`,
+      headers: adminHeaders(config),
+      body: { trusted_issuers: [config.alpha] },
+      expectedStatus: [200],
+      expect: (result) => {
+        const issuers = asRecord(result.body)?.trusted_issuers;
+        return Array.isArray(issuers) && issuers.includes(config.alpha);
+      },
+      success: "Restored Broker Alpha in auth.md Provider trusted_issuers.",
+      failureHint: "Failed to restore trusted_issuers.",
+    });
+
+    // 5. Kill-switch SET revocation
+    await runner.http({
+      id: "authmd-revoke-agent",
+      title: "Revoke session 1 agent and push Security Event Token",
+      actor: "Broker Alpha",
+      method: "POST",
+      url: `${config.alpha}/api/sandbox/agents/${encodeURIComponent(
+        agentId,
+      )}/status`,
+      body: { status: "revoked" },
+      expectedStatus: [200],
+      expect: (result) => {
+        const deliveries = asRecord(result.body)?.set_deliveries;
+        return (
+          Array.isArray(deliveries) &&
+          deliveries.some((entry) => {
+            const d = asRecord(entry);
+            return d?.ok === true && d?.status === 202;
+          })
+        );
+      },
+      success:
+        "Broker Alpha revoked the agent and pushed an ES256 secevent+jwt revocation SET to auth.md Provider (HTTP 202).",
+      failureHint:
+        "Broker Alpha did not deliver the auth.md revocation SET with status 202.",
+    });
+
+    await runner.http({
+      id: "authmd-resource-after-revocation",
+      title: "Verify session 1 access token is invalidated",
+      actor: "auth.md Provider",
+      method: "GET",
+      url: `${config.authmd}/api/resource`,
+      headers: { authorization: `Bearer ${session1AccessToken}` },
+      expectedStatus: [401],
+      expectedCode: "invalid_token",
+      success:
+        "auth.md Provider rejected session 1's access_token with 401 invalid_token after SET revocation.",
+      failureHint:
+        "Session 1's access token was still accepted after SET revocation.",
+    });
+
+    await runner.http({
+      id: "authmd-token-after-revocation",
+      title: "Verify session 1 service assertion cannot mint new tokens",
+      actor: "auth.md Provider",
+      method: "POST",
+      url: `${config.authmd}/oauth2/token`,
+      formBody: {
+        grant_type: JWT_BEARER_GRANT_TYPE,
+        assertion: session1ServiceAssertion,
+      },
+      expectedStatus: [400],
+      expectedCode: "invalid_grant",
+      success:
+        "auth.md Provider rejected the revoked registration's jwt-bearer exchange with 400 invalid_grant.",
+      failureHint:
+        "Revoked registration was still allowed to exchange jwt-bearer at /oauth2/token.",
+    });
+
+    // 6. Reverse discovery on Reference Provider
+    await runner.http({
+      id: "reference-auth-md-reverse-discovery",
+      title: "Verify /auth.md reverse discovery on Reference Provider",
+      actor: "Reference Provider",
+      method: "GET",
+      url: `${config.reference}/auth.md`,
+      accept: "text/markdown",
+      expectedStatus: [200],
+      expect: (result) =>
+        result.text.includes("/.well-known/agent-signup.json") &&
+        result.text.includes("Agent Identity Protocol"),
+      success:
+        "Reference Provider /auth.md directs auth.md clients to /.well-known/agent-signup.json and Agent Identity Protocol.",
+      failureHint:
+        "Reference Provider /auth.md did not return the expected reverse discovery guide.",
+    });
+
+    const inbox = await runner.inboxStep({
+      id: "authmd-read-virtual-inbox",
+      title: "Verify ToS receipt and SET revocation notice in virtual inbox",
+      expect: (result) => {
+        const emails = emailsFrom(result.body);
+        return (
+          emails.some((email) => email.kind === "tos_acceptance") &&
+          emails.some((email) => email.kind === "auth_md_revocation")
+        );
+      },
+      success: (result) =>
+        `Broker Alpha's virtual inbox contains ${emailsFrom(result.body).length} message(s), including both tos_acceptance and auth_md_revocation notices.`,
+      failureHint:
+        "Expected both tos_acceptance and auth_md_revocation notices in session 1's virtual inbox.",
+    });
+
+    return runner.result(
+      "auth-md-interop",
+      "Completed all six auth.md + ID-JAG interop flows: 1-click consent + zero-click JIT signup (with & without op_tos_uri), pre-seeded interaction_required claim, stale auth_time re-auth, untrusted issuer service_auth fallback, kill-switch SET revocation, and Reference Provider /auth.md reverse discovery.",
+      inbox,
+    );
+  } finally {
+    await resetAuthMdAdminConfig(config);
+  }
+}
+
+/* ------------------------------------------------------------------------- */
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
 
@@ -1642,6 +2437,8 @@ export async function runScenario(
         return await runDay2Lifecycle(runner);
       case "abuse-kill-switch":
         return await runAbuseKillSwitch(runner);
+      case "auth-md-interop":
+        return await runAuthMdInterop(runner);
     }
   } catch (error) {
     return runner.failure(scenario, error);

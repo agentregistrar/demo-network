@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 #
-# End-to-end smoke test for the seven-host Demo Network.
+# End-to-end smoke test for the eight-host Demo Network.
 #
 # Defaults target the local `pnpm dev` network. Every origin can be overridden
 # with the same environment variable names used by `.env.example`:
 #
 #   HUB_URL BROKER_ALPHA_URL BROKER_BETA_URL RP_DIRECTORY_URL
 #   PROVIDER_REFERENCE_URL PROVIDER_FEDERATED_URL PROVIDER_UNVERIFIED_URL
+#   PROVIDER_AUTHMD_URL
 #
 # Scheme-aware discovery/attestation:
 #   - https:// targets use the official `@agentregistrar/discovery` CLI with
@@ -36,9 +37,10 @@ RP_DIRECTORY_URL="${RP_DIRECTORY_URL:-http://127.0.0.1:4103}"
 PROVIDER_REFERENCE_URL="${PROVIDER_REFERENCE_URL:-http://127.0.0.1:4111}"
 PROVIDER_FEDERATED_URL="${PROVIDER_FEDERATED_URL:-http://127.0.0.1:4112}"
 PROVIDER_UNVERIFIED_URL="${PROVIDER_UNVERIFIED_URL:-http://127.0.0.1:4113}"
+PROVIDER_AUTHMD_URL="${PROVIDER_AUTHMD_URL:-http://127.0.0.1:4114}"
 
 export HUB_URL BROKER_ALPHA_URL BROKER_BETA_URL RP_DIRECTORY_URL
-export PROVIDER_REFERENCE_URL PROVIDER_FEDERATED_URL PROVIDER_UNVERIFIED_URL
+export PROVIDER_REFERENCE_URL PROVIDER_FEDERATED_URL PROVIDER_UNVERIFIED_URL PROVIDER_AUTHMD_URL
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -85,6 +87,7 @@ echo "  directory   $RP_DIRECTORY_URL"
 echo "  reference   $PROVIDER_REFERENCE_URL"
 echo "  federated   $PROVIDER_FEDERATED_URL"
 echo "  unverified  $PROVIDER_UNVERIFIED_URL"
+echo "  authmd      $PROVIDER_AUTHMD_URL"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -99,6 +102,7 @@ SERVICE_LABELS=(
   "provider-reference"
   "provider-federated"
   "provider-unverified"
+  "provider-authmd"
 )
 SERVICE_URLS=(
   "$HUB_URL"
@@ -108,6 +112,7 @@ SERVICE_URLS=(
   "$PROVIDER_REFERENCE_URL"
   "$PROVIDER_FEDERATED_URL"
   "$PROVIDER_UNVERIFIED_URL"
+  "$PROVIDER_AUTHMD_URL"
 )
 for index in "${!SERVICE_LABELS[@]}"; do
   label="${SERVICE_LABELS[$index]}"
@@ -149,7 +154,7 @@ else
   fail "hub /robots.txt" "HTTP ${robots_status:-000} or missing 'Allow: /'"
 fi
 
-for index in 1 2 3 4 5 6; do
+for index in 1 2 3 4 5 6 7; do
   label="${SERVICE_LABELS[$index]}"
   origin="${SERVICE_URLS[$index]}"
   headers="$TMP_DIR/robots-$index.headers"
@@ -178,10 +183,14 @@ echo "-- broker metadata --"
 check_broker_metadata() {
   local label="$1"
   local origin="$2"
+  local require_es256="0"
+  if [ "$origin" = "$BROKER_ALPHA_URL" ]; then
+    require_es256="1"
+  fi
   local error_file="$TMP_DIR/metadata-$label.err"
   if (
     cd "$ROOT/services/broker" &&
-      BROKER_ORIGIN="$origin" node --input-type=module - <<'NODE' 2>"$error_file"
+      BROKER_ORIGIN="$origin" REQUIRE_ES256="$require_es256" node --input-type=module - <<'NODE' 2>"$error_file"
 import { BrokerMetadataSchema } from "@agentregistrar/discovery";
 
 const origin = process.env.BROKER_ORIGIN;
@@ -226,11 +235,35 @@ const jwks = await fetchJson(`${origin}/.well-known/jwks.json`);
 if (!Array.isArray(jwks.keys) || jwks.keys.length === 0) {
   fail("JWKS has no keys");
 }
+let hasEd25519 = false;
+let hasEs256 = false;
 for (const key of jwks.keys) {
-  if (typeof key.kid !== "string" || key.kty !== "OKP" || key.crv !== "Ed25519") {
-    fail("JWKS contains a malformed key");
+  if (typeof key.kid !== "string") {
+    fail("JWKS contains a key without kid");
   }
   if (typeof key.d === "string") fail("JWKS leaked a private key");
+  if (
+    key.kty === "OKP" &&
+    key.crv === "Ed25519" &&
+    key.alg === "EdDSA" &&
+    typeof key.x === "string"
+  ) {
+    hasEd25519 = true;
+  } else if (
+    key.kty === "EC" &&
+    key.crv === "P-256" &&
+    key.alg === "ES256" &&
+    typeof key.x === "string" &&
+    typeof key.y === "string"
+  ) {
+    hasEs256 = true;
+  } else {
+    fail(`JWKS contains a malformed key (${key.kid})`);
+  }
+}
+if (!hasEd25519) fail("JWKS has no Ed25519 key");
+if (process.env.REQUIRE_ES256 === "1" && !hasEs256) {
+  fail("Broker Alpha JWKS has no ES256 key");
 }
 NODE
   ); then
@@ -462,8 +495,18 @@ else
   fail "attestation unverified" "expected an absent attestation source"
 fi
 
+ref_authmd_headers="$TMP_DIR/ref-authmd.headers"
+ref_authmd_body="$TMP_DIR/ref-authmd.md"
+status="$(curl_status "$ref_authmd_body" -D "$ref_authmd_headers" -H 'Accept: text/markdown' "$PROVIDER_REFERENCE_URL/auth.md")"
+ref_authmd_ct="$(get_header "$ref_authmd_headers" "content-type")"
+if [ "$status" = "200" ] && echo "$ref_authmd_ct" | grep -qi 'text/markdown' && grep -q '/.well-known/agent-signup.json' "$ref_authmd_body"; then
+  pass "reference /auth.md reverse discovery (200 text/markdown)"
+else
+  fail "reference /auth.md reverse discovery" "HTTP ${status:-000}, content-type '${ref_authmd_ct:-missing}'"
+fi
+
 # ---------------------------------------------------------------------------
-# 5. Five live Hub scenarios
+# 5. Six live Hub scenarios
 # ---------------------------------------------------------------------------
 echo ""
 echo "-- hub scenarios --"
@@ -473,6 +516,7 @@ SCENARIOS=(
   "unverified-policy"
   "day2-lifecycle"
   "abuse-kill-switch"
+  "auth-md-interop"
 )
 for scenario in "${SCENARIOS[@]}"; do
   body_file="$TMP_DIR/scenario-$scenario.json"
@@ -702,6 +746,29 @@ if [ -n "$MCP_TOKEN" ] && [ -n "$MCP_URL" ]; then
     pass "sandbox MCP identity_whoami (live JSON-RPC call)"
   else
     fail "sandbox MCP identity_whoami" "HTTP ${status:-000} $(tail -n 3 "$TMP_DIR/mcp.err" 2>/dev/null | tr '\n' ' ')"
+  fi
+
+  authmd_signup_file="$TMP_DIR/mcp-authmd-signup.json"
+  status="$(mcp_post "$authmd_signup_file" "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"identity_signup\",\"arguments\":{\"service_url\":\"$PROVIDER_AUTHMD_URL\"}}}")"
+  if [ "$status" = "200" ] && mcp_parse "$authmd_signup_file" '
+    if (!body.result || body.result.isError !== true) {
+      throw new Error("expected isError:true for unapproved auth.md service");
+    }
+    const content = body.result.content;
+    if (!Array.isArray(content) || !content[0] || typeof content[0].text !== "string") {
+      throw new Error("tools/call returned no text content");
+    }
+    const payload = JSON.parse(content[0].text);
+    if (!payload.error || payload.error.code !== "auth_md_approval_required") {
+      throw new Error(`expected auth_md_approval_required, got ${payload.error && payload.error.code}`);
+    }
+    if (typeof payload.error.approval_url !== "string" || payload.error.approval_url === "") {
+      throw new Error("missing approval_url in auth_md_approval_required error");
+    }
+  ' 2>"$TMP_DIR/mcp.err"; then
+    pass "sandbox MCP identity_signup (auth_md_approval_required with approval_url)"
+  else
+    fail "sandbox MCP identity_signup (auth.md)" "HTTP ${status:-000} $(tail -n 3 "$TMP_DIR/mcp.err" 2>/dev/null | tr '\n' ' ')"
   fi
 else
   fail "sandbox MCP calls" "no MCP token or URL from the Workbench"

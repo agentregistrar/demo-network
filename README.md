@@ -1,10 +1,12 @@
 # Agent Registrar Demo Network
 
-A complete, open-source, seven-host simulation of the
+A complete, open-source, eight-host simulation of the
 [Agent Identity Protocol](https://github.com/agentregistrar/spec) `v2.3.0`
-(wire `protocol_version: "2.0"`): brokered agent signup, broker-managed and
-provider-managed attestations, cross-broker federation, Day-2 login, signed
-receipts, abuse reporting, and a disposable sandbox MCP server.
+(wire `protocol_version: "2.0"`) and WorkOS `auth.md` `v0.6.0` / ID-JAG
+interoperability: brokered agent signup, broker-managed and provider-managed
+attestations, cross-broker federation, Day-2 login, signed receipts, abuse
+reporting, OAuth 2.0 ID-JAG exchange, claim confirmation, RFC 8935 SET
+revocation, and a disposable sandbox MCP server.
 
 > **This is a simulation.** The demo network is deliberately isolated from
 > production `agentregistrar.dev`. Every account, human, inbox, email, and
@@ -21,13 +23,14 @@ receipts, abuse reporting, and a disposable sandbox MCP server.
 
 | Host | Origin | Indexing | Role |
 | :--- | :--- | :--- | :--- |
-| Hub + Provider Workbench | <https://agentregistrardemobroker.com> | `index, follow` | Landing page, live status, five-scenario runner, Workbench |
-| Sandbox Broker Alpha | <https://alpha.agentregistrardemobroker.com> | `noindex, follow` | Assertions, broker-managed attestations, sandbox MCP |
+| Hub + Provider Workbench | <https://agentregistrardemobroker.com> | `index, follow` | Landing page, live status, six-scenario runner, Workbench |
+| Sandbox Broker Alpha | <https://alpha.agentregistrardemobroker.com> | `noindex, follow` | Assertions, broker-managed attestations, ES256 ID-JAGs, sandbox MCP |
 | Sandbox Broker Beta | <https://beta.agentregistrardemobroker.com> | `noindex, follow` | Independent broker; provider-managed attestations |
 | Demo RP Directory | <https://agentregistrardemorp.com> | `noindex, follow` | Directory of simulated relying parties |
-| Reference Provider | <https://reference.agentregistrardemorp.com> | `noindex, follow` | Full `v2.3.0` RP with terms, login, step-up, receipts |
+| Reference Provider | <https://reference.agentregistrardemorp.com> | `noindex, follow` | Full `v2.3.0` RP with terms, login, step-up, receipts, `/auth.md` reverse discovery |
 | Federated Provider | <https://federated.agentregistrardemorp.com> | `noindex, follow` | Alpha assertions + Beta attestation, cross-broker receipts |
 | Unverified Provider | <https://unverified.agentregistrardemorp.com> | `noindex, follow` | Minimal RP with no attestation, on purpose |
+| auth.md Provider | <https://authmd.agentregistrardemorp.com> | `noindex, follow` | `auth.md` `v0.6.0` / ID-JAG RP with claim ceremony and SET revocation |
 | First-Signup Playground | <https://playground.agentregistrar.dev> | `noindex, follow` | Official test provider (config in this repo; deployed separately) |
 
 Only the Hub is indexable. Every other host serves `X-Robots-Tag:
@@ -74,7 +77,7 @@ indexing disposable provider pages.
  | broker          |      | broker          |       | RP index/probes  |
  +--------+--------+      +--------+--------+       +------------------+
           |                        ^
-          | Contract A             | Contract G
+          | Contract A / ID-JAG    | Contract G
           | assertions             | attestation
           v                        |
  +-------------------+     +-------+------------------+
@@ -82,13 +85,15 @@ indexing disposable provider pages.
  | broker attestation|     | provider attestation     |
  +-------------------+     +--------------------------+
 
- +-------------------+     One shared virtual inbox, five live scenarios,
- | Unverified :4113  |     zero real email, zero production accounts.
- | no attestation    |
- +-------------------+
+ +-------------------+     +--------------------------+
+ | Unverified :4113  |     | auth.md        :4114     |
+ | no attestation    |     | auth.md v0.6.0 / ID-JAG  |
+ +-------------------+     +--------------------------+
+
+ One shared virtual inbox, six live scenarios, zero real email, zero production accounts.
 ```
 
-The five live scenarios exercised by `scripts/smoke.sh`:
+The six live scenarios exercised by `scripts/smoke.sh`:
 
 1. **same-broker** — Alpha assertion → Reference signup → signed receipt.
 2. **cross-broker** — Alpha assertion → Federated signup with a Beta
@@ -99,6 +104,12 @@ The five live scenarios exercised by `scripts/smoke.sh`:
    reacceptance, human step-up approval, then retry.
 5. **abuse-kill-switch** — a signed abuse report suspends the agent and the
    next mint fails closed.
+6. **auth-md-interop** — Alpha mints an ES256 ID-JAG for `auth.md Provider`
+   across 1-click consent, zero-click JIT signup (with and without
+   `op_tos_uri`), pre-seeded `interaction_required` claim ceremony, stale
+   `auth_time` re-auth, `service_auth` untrusted-issuer fallback, RFC 8935
+   SET revocation, and `/auth.md` reverse discovery on Reference Provider
+   (plus Playground).
 
 ## Quickstart: Local Node 22
 
@@ -112,10 +123,11 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` generates four ephemeral Ed25519 keys, starts all seven Node
-entrypoints on the fixed ports, registers both providers, refreshes the
-Federated Provider's Beta attestation, verifies both attestation sources, and
-prints a URL table:
+`pnpm dev` generates four ephemeral Ed25519 keys and two ephemeral ES256
+(P-256) keys (for Alpha broker ID-JAG/SET signing and `auth.md Provider`),
+starts all eight Node entrypoints on the fixed ports, registers both providers,
+refreshes the Federated Provider's Beta attestation, verifies both attestation
+sources, and prints a URL table:
 
 ```text
 http://127.0.0.1:4100  Hub + Workbench
@@ -125,6 +137,7 @@ http://127.0.0.1:4103  Demo RP Directory
 http://127.0.0.1:4111  Reference Provider
 http://127.0.0.1:4112  Federated Provider
 http://127.0.0.1:4113  Unverified Provider
+http://127.0.0.1:4114  auth.md Provider
 ```
 
 In another terminal:
@@ -133,9 +146,9 @@ In another terminal:
 pnpm smoke
 ```
 
-The smoke test exits `0` only when all seven health checks, robots policy,
+The smoke test exits `0` only when all eight health checks, robots policy,
 broker metadata/JWKS validation, discovery probes, Contract G signature and
-claim verification, all five scenarios, Workbench vectors, and the live sandbox
+claim verification, all six scenarios, Workbench vectors, and the live sandbox
 MCP call pass.
 
 The discovery check is scheme-aware. Against live `https://` origins the
@@ -155,10 +168,10 @@ Set `KEEP_DEMO_DATA=1` if you want to keep the SQLite files.
 
 ## Quickstart: Docker Compose
 
-Docker Compose runs the same seven Node entrypoints with **host networking** and
+Docker Compose runs the same eight Node entrypoints with **host networking** and
 a shared `demo-sqlite-data` volume. Every service-to-service and browser-facing
 origin is therefore the same `http://127.0.0.1:<port>` URL that `pnpm dev`
-uses. The ports are `4100–4103` and `4111–4113`.
+uses. The ports are `4100–4103` and `4111–4114`.
 
 Host networking works natively on Linux. Docker Desktop on macOS and Windows
 requires host networking to be enabled in Settings (Docker Desktop 4.34+).
@@ -182,7 +195,7 @@ live provider API key in place.
 
 Because the containers share the host network, open
 <http://127.0.0.1:4100/workbench> exactly as you would after `pnpm dev`. Stop
-any running `pnpm dev` first, since both flows bind the same seven ports.
+any running `pnpm dev` first, since both flows bind the same eight ports.
 
 ## Provider Workbench
 
@@ -229,11 +242,12 @@ See the script header for the target list and the Alpha/Beta config split.
 ### Playground Note
 
 `services/provider-reference` powers both the demo Reference Provider and the
-official first-signup playground. The Playground is selected with
+official first-signup playground (and both serve `/auth.md` reverse discovery
+pointing to `/.well-known/agent-signup.json`). The Playground is selected with
 `PROVIDER_VARIANT=playground`, a production broker issuer
 (`https://agentregistrar.dev`), its own RP key id, and its own Worker/D1
 configuration. It is a real Agent Registrar test surface, but it is deployed
-separately from this repository and is **not** part of the seven-host demo
+separately from this repository and is **not** part of the eight-host demo
 network.
 
 ## Security and Secret Rules
@@ -243,8 +257,8 @@ network.
 - `pnpm secrets:generate` writes `.env.secrets` with mode `0600` and prints key
   names only. `.env` and `.env.secrets` are gitignored.
 - `pnpm security:check` scans every git-tracked file for PEM private keys,
-  private Ed25519 JWK `d` members, sandbox MCP tokens, reference session
-  tokens, and a tracked `.env.secrets`.
+  private Ed25519 / ES256 JWK `d` members, sandbox MCP tokens, reference
+  session tokens, and a tracked `.env.secrets`.
 - **No real email.** The broker's inbox is virtual and in-database. Every
   address is synthetic and disposable.
 - **SSRF-safe outbound requests.** Every outbound call uses `safeFetch` /
@@ -254,7 +268,7 @@ network.
 - **No unit-test suites.** This repository verifies itself with typechecking,
   a build pass, and the live `scripts/smoke.sh` harness.
 - **No Docker on the maintainer VM.** The Dockerfile and Compose file are
-  validated by inspection locally; CI builds the image, waits for all seven
+  validated by inspection locally; CI builds the image, waits for all eight
   `/health` endpoints, and runs `scripts/smoke.sh` against the Compose stack.
   The same runtime contract is verified locally with `pnpm dev` + `pnpm smoke`.
 
@@ -263,20 +277,21 @@ network.
 ```text
 packages/
   demo-ui/              shared Hono JSX chrome, robots policy, links
-  shared-protocol/      v2.3.0 schemas, Ed25519/JWKS, SSRF-safe HTTP
+  shared-protocol/      v2.3.0 + auth.md schemas, Ed25519/ES256/JWKS, SSRF-safe HTTP
   sqlite/               D1 + Node 22 SQLite adapters and migrations
 services/
-  broker/               sandbox broker (Alpha + Beta) and sandbox MCP
-  hub/                  indexed Hub, live status, scenarios, Workbench
-  rp-directory/         stateless provider directory
-  provider-reference/   full v2.3.0 provider + Playground variant
+  broker/               sandbox broker (Alpha + Beta), ES256 ID-JAG/SET, sandbox MCP
+  hub/                  indexed Hub, live status, six scenarios, Workbench
+  rp-directory/         stateless provider directory (AIP + auth.md)
+  provider-reference/   full v2.3.0 provider + Playground variant + /auth.md reverse discovery
   provider-federated/   cross-broker provider
   provider-unverified/  deliberately keyless minimal provider
+  provider-authmd/      auth.md v0.6.0 / ID-JAG provider (claim ceremony + SET revocation)
 scripts/
-  dev.mjs               seven-service local runner
+  dev.mjs               eight-service local runner
   local-bootstrap.ts    idempotent provider registration + verification
   smoke.sh              end-to-end local/live smoke harness
-  generate-secrets.ts   .env.secrets generator
+  generate-secrets.ts   .env.secrets generator (Ed25519 + ES256 JWKs)
   check-secrets.mjs     tracked-file secret scan
   deploy.sh             operator-only Cloudflare deploy wrapper
 ```

@@ -42,7 +42,7 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Boot the seven-service network
+      - name: Boot the eight-service network
         run: |
           set -euo pipefail
           nohup pnpm dev > /tmp/demo-network-dev.log 2>&1 &
@@ -71,7 +71,7 @@ jobs:
       - name: Run end-to-end smoke
         run: bash scripts/smoke.sh
 
-      - name: Stop the seven-service network
+      - name: Stop the eight-service network
         if: always()
         run: |
           if [ -f /tmp/demo-network-dev.pid ]; then
@@ -130,10 +130,10 @@ jobs:
             exit 1
           fi
 
-      - name: Wait for all seven health endpoints
+      - name: Wait for all eight health endpoints
         run: |
           set -euo pipefail
-          for port in 4100 4101 4102 4103 4111 4112 4113; do
+          for port in 4100 4101 4102 4103 4111 4112 4113 4114; do
             ready=0
             for _ in $(seq 1 120); do
               if curl -sf "http://127.0.0.1:${port}/health" >/dev/null; then

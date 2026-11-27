@@ -22,6 +22,8 @@ export interface BrokerEnv {
   BROKER_CONTACT?: string;
   BROKER_KEY_ID?: string;
   BROKER_PRIVATE_JWK?: string;
+  BROKER_ES256_KEY_ID?: string;
+  BROKER_ES256_PRIVATE_JWK?: string;
   BROKER_ADMIN_TOKEN?: string;
   DEMO_ADMIN_TOKEN?: string;
   DEMO_PROVIDER?: string;
@@ -29,6 +31,8 @@ export interface BrokerEnv {
   SANDBOX_ALLOW_LOOPBACK?: string;
   BROKER_ALPHA_PRIVATE_JWK?: string;
   BROKER_BETA_PRIVATE_JWK?: string;
+  BROKER_ALPHA_ES256_PRIVATE_JWK?: string;
+  BROKER_BETA_ES256_PRIVATE_JWK?: string;
   HUB_URL?: string;
   BROKER_ALPHA_URL?: string;
   BROKER_BETA_URL?: string;
@@ -36,6 +40,7 @@ export interface BrokerEnv {
   PROVIDER_REFERENCE_URL?: string;
   PROVIDER_FEDERATED_URL?: string;
   PROVIDER_UNVERIFIED_URL?: string;
+  PROVIDER_AUTHMD_URL?: string;
   [name: string]: unknown;
 }
 
@@ -52,6 +57,8 @@ export interface BrokerConfig {
   devLoopback: boolean;
   keyId: string;
   privateJwkRaw: string | undefined;
+  es256KeyId: string;
+  es256PrivateJwkRaw: string | undefined;
   adminToken: string | null;
   demoProvider: DemoProviderKind;
   jwksUri: string;
@@ -95,6 +102,7 @@ export const ADMIN_BOOTSTRAP_PATH = "/api/admin/bootstrap-provider";
 export const DEFAULT_LABEL = "Sandbox Broker";
 export const DEFAULT_CONTACT = "security@agentregistrardemobroker.com";
 export const DEFAULT_KEY_ID = "broker-demo-1";
+export const DEFAULT_ES256_KEY_ID = "broker-demo-es256-1";
 export const METADATA_CACHE_CONTROL = "public, max-age=300";
 
 /** The fixed placeholder used only when validating local-development origins. */
@@ -299,6 +307,37 @@ function resolvePrivateJwk(
   return undefined;
 }
 
+function resolveEs256KeyId(env: BrokerEnv, label: string): string {
+  const configured = readString(env, "BROKER_ES256_KEY_ID");
+  if (configured !== undefined) {
+    if (!KEY_ID_PATTERN.test(configured)) {
+      configurationError(
+        "BROKER_ES256_KEY_ID must be 1-64 characters of [A-Za-z0-9._-].",
+      );
+    }
+    return configured;
+  }
+  const derived = `broker-${slug(label) || "demo"}-es256-1`.slice(0, 64);
+  return KEY_ID_PATTERN.test(derived) ? derived : DEFAULT_ES256_KEY_ID;
+}
+
+function resolveEs256PrivateJwk(
+  env: BrokerEnv,
+  label: string,
+): string | undefined {
+  const direct = readString(env, "BROKER_ES256_PRIVATE_JWK");
+  if (direct !== undefined) return direct;
+
+  const normalized = label.toLowerCase();
+  if (normalized.includes("beta")) {
+    return readString(env, "BROKER_BETA_ES256_PRIVATE_JWK");
+  }
+  if (normalized.includes("alpha")) {
+    return readString(env, "BROKER_ALPHA_ES256_PRIVATE_JWK");
+  }
+  return undefined;
+}
+
 /** Resolves and validates every environment-derived broker setting. */
 export function loadBrokerConfig(env: BrokerEnv): BrokerConfig {
   const allowLoopback = readFlag(env, "SANDBOX_ALLOW_LOOPBACK");
@@ -338,6 +377,8 @@ export function loadBrokerConfig(env: BrokerEnv): BrokerConfig {
     devLoopback,
     keyId: resolveKeyId(env, label),
     privateJwkRaw: resolvePrivateJwk(env, label),
+    es256KeyId: resolveEs256KeyId(env, label),
+    es256PrivateJwkRaw: resolveEs256PrivateJwk(env, label),
     adminToken,
     demoProvider,
     jwksUri: `${issuer}${JWKS_PATH}`,

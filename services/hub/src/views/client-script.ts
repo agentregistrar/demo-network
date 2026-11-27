@@ -17,7 +17,8 @@ export const HUB_CLIENT_SCRIPT = String.raw`
     "rp_directory",
     "reference",
     "federated",
-    "unverified"
+    "unverified",
+    "authmd"
   ];
 
   function el(tag, className, text) {
@@ -78,7 +79,9 @@ export const HUB_CLIENT_SCRIPT = String.raw`
             "status-mode",
             target.attestation_mode === "none"
               ? "no attestation"
-              : target.attestation_mode + " attestation"
+              : target.attestation_mode === "auth.md"
+                ? "auth.md / ID-JAG"
+                : target.attestation_mode + " attestation"
           )
         );
       }
@@ -97,7 +100,7 @@ export const HUB_CLIENT_SCRIPT = String.raw`
         cacheState +
         " · " +
         (report && report.all_reachable
-          ? "all seven hosts up"
+          ? "all eight hosts up"
           : "one or more hosts need attention");
     }
   }

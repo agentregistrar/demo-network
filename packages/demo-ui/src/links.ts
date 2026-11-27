@@ -32,6 +32,7 @@ export interface NetworkLinks {
   readonly providerReference: string;
   readonly providerFederated: string;
   readonly providerUnverified: string;
+  readonly providerAuthMd: string;
 }
 
 /**
@@ -56,6 +57,7 @@ export const NETWORK_LINK_ENV_VARS = {
   providerReference: "PROVIDER_REFERENCE_URL",
   providerFederated: "PROVIDER_FEDERATED_URL",
   providerUnverified: "PROVIDER_UNVERIFIED_URL",
+  providerAuthMd: "PROVIDER_AUTHMD_URL",
 } as const satisfies Record<keyof NetworkLinks, string>;
 
 /** Live demo origins, matching the host map in the plan. */
@@ -67,6 +69,7 @@ export const LIVE_NETWORK_LINKS: NetworkLinks = {
   providerReference: "https://reference.agentregistrardemorp.com",
   providerFederated: "https://federated.agentregistrardemorp.com",
   providerUnverified: "https://unverified.agentregistrardemorp.com",
+  providerAuthMd: "https://authmd.agentregistrardemorp.com",
 };
 
 /**
@@ -83,9 +86,9 @@ function readEnv(env: NetworkEnvInput, name: string, fallback: string): string {
 }
 
 /**
- * Resolves the seven demo host origins from `HUB_URL`, `BROKER_ALPHA_URL`,
+ * Resolves the eight demo host origins from `HUB_URL`, `BROKER_ALPHA_URL`,
  * `BROKER_BETA_URL`, `RP_DIRECTORY_URL`, `PROVIDER_REFERENCE_URL`,
- * `PROVIDER_FEDERATED_URL`, and `PROVIDER_UNVERIFIED_URL`.
+ * `PROVIDER_FEDERATED_URL`, `PROVIDER_UNVERIFIED_URL`, and `PROVIDER_AUTHMD_URL`.
  *
  * Missing, non-string, and empty values fall back to the live demo origins.
  */
@@ -121,6 +124,11 @@ export function resolveNetworkLinks(env: NetworkEnvInput = {}): NetworkLinks {
       env,
       NETWORK_LINK_ENV_VARS.providerUnverified,
       LIVE_NETWORK_LINKS.providerUnverified,
+    ),
+    providerAuthMd: readEnv(
+      env,
+      NETWORK_LINK_ENV_VARS.providerAuthMd,
+      LIVE_NETWORK_LINKS.providerAuthMd,
     ),
   };
 }

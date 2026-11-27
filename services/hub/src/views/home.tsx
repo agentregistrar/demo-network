@@ -236,7 +236,7 @@ export function renderHomePage(config: HubConfig): string {
       indexable={true}
       active="hub"
       title="Interactive Demo Hub"
-      description="Run real Agent Identity Protocol v2.3.0 signup, federation, policy, Day-2, and abuse scenarios across the seven-host Agent Registrar demo network."
+      description="Run real Agent Identity Protocol v2.3.0 and auth.md + ID-JAG scenarios across the eight-host Agent Registrar demo network."
       network={config.network}
     >
       <style dangerouslySetInnerHTML={{ __html: HUB_STYLES }} />
@@ -245,10 +245,11 @@ export function renderHomePage(config: HubConfig): string {
         <h1>Agent Registrar Demo Network</h1>
         <p>
           An isolated, Apache-2.0 demonstration of the Agent Identity Protocol
-          v2.3.0 across two sandbox brokers, a directory, and three simulated
-          relying parties. Every run executes real HTTP between the live hosts
-          in this network. No real account, payment, production Agent Registrar
-          data, or email is involved.
+          v2.3.0 across two sandbox brokers, a directory, and four simulated
+          relying parties (including an auth.md v0.6.0 / ID-JAG provider). Every
+          run executes real HTTP between the live hosts in this network. No real
+          account, payment, production Agent Registrar data, or email is
+          involved.
         </p>
         <p>
           Start with a guided wire-level scenario below, or open the Provider
@@ -268,7 +269,7 @@ export function renderHomePage(config: HubConfig): string {
 
         <Card
           title="Live network status"
-          subtitle="Bounded five-second probes of all seven hosts, cached for ten seconds per isolate. Discovery reachability only; signatures are not verified here."
+          subtitle="Bounded five-second probes of all eight hosts, cached for ten seconds per isolate. Discovery reachability only; signatures are not verified here."
         >
           <div
             id="status-strip"
@@ -362,6 +363,11 @@ export function renderHomePage(config: HubConfig): string {
                 method: "GET",
                 path: `${config.unverified}/.well-known/agent-signup.json`,
                 description: "Unverified Provider discovery (no attestation)",
+              },
+              {
+                method: "GET",
+                path: `${config.authmd}/.well-known/oauth-protected-resource`,
+                description: "auth.md Provider RFC 9728 discovery (auth.md v0.6.0 / ID-JAG)",
               },
               {
                 method: "GET",

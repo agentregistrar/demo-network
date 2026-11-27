@@ -18,6 +18,7 @@ export interface HubEnv {
   PROVIDER_REFERENCE_URL?: string;
   PROVIDER_FEDERATED_URL?: string;
   PROVIDER_UNVERIFIED_URL?: string;
+  PROVIDER_AUTHMD_URL?: string;
   DEMO_ADMIN_TOKEN?: string;
   SANDBOX_ALLOW_LOOPBACK?: string;
   PORT?: string;
@@ -34,6 +35,7 @@ export interface HubConfig {
   reference: string;
   federated: string;
   unverified: string;
+  authmd: string;
   adminToken: string | null;
   allowLoopback: boolean;
   /** True when `origin` is a local http://localhost development origin. */
@@ -53,6 +55,8 @@ export const DEFAULT_PROVIDER_FEDERATED_URL =
   "https://federated.agentregistrardemorp.com";
 export const DEFAULT_PROVIDER_UNVERIFIED_URL =
   "https://unverified.agentregistrardemorp.com";
+export const DEFAULT_PROVIDER_AUTHMD_URL =
+  "https://authmd.agentregistrardemorp.com";
 
 const DEV_HOSTNAMES = new Set(["localhost", "127.0.0.1"]);
 
@@ -170,6 +174,12 @@ export function loadHubConfig(env: HubEnv): HubConfig {
     "PROVIDER_UNVERIFIED_URL",
     allowLoopback,
   );
+  const { origin: authmd } = resolvePublicOrigin(
+    readString(env, "PROVIDER_AUTHMD_URL"),
+    DEFAULT_PROVIDER_AUTHMD_URL,
+    "PROVIDER_AUTHMD_URL",
+    allowLoopback,
+  );
 
   return {
     env,
@@ -180,6 +190,7 @@ export function loadHubConfig(env: HubEnv): HubConfig {
     reference,
     federated,
     unverified,
+    authmd,
     adminToken: readString(env, "DEMO_ADMIN_TOKEN") ?? null,
     allowLoopback,
     devLoopback,
@@ -191,6 +202,7 @@ export function loadHubConfig(env: HubEnv): HubConfig {
       providerReference: reference,
       providerFederated: federated,
       providerUnverified: unverified,
+      providerAuthMd: authmd,
     },
   };
 }

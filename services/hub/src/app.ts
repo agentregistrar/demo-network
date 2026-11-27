@@ -65,6 +65,7 @@ export function createHubApp(config: HubConfig): Hono {
         reference: config.reference,
         federated: config.federated,
         unverified: config.unverified,
+        authmd: config.authmd,
         rp_directory: config.rpDirectory,
       },
     });

@@ -2,9 +2,10 @@
  * Generates the local demo secret file.
  *
  * Five independent Ed25519 private JWKs (Alpha broker, Beta broker, Reference
- * provider, Federated provider, Playground provider) and one shared operator
- * token are written to `./.env.secrets` with mode 0600. The file is gitignored
- * and must never be committed.
+ * provider, Federated provider, Playground provider), two ES256 private JWKs
+ * (Alpha broker ES256 key, auth.md provider), and one shared operator token are
+ * written to `./.env.secrets` with mode 0600. The file is gitignored and must
+ * never be committed.
  *
  * Usage:
  *   node scripts/generate-secrets.ts
@@ -30,6 +31,11 @@ const KEY_NAMES = [
   "PLAYGROUND_RP_PRIVATE_JWK",
 ] as const;
 
+const ES256_KEY_NAMES = [
+  "BROKER_ALPHA_ES256_PRIVATE_JWK",
+  "AUTHMD_PRIVATE_JWK",
+] as const;
+
 const ADMIN_NAME = "DEMO_ADMIN_TOKEN";
 
 interface GeneratedSecret {
@@ -44,6 +50,13 @@ function generatePrivateJwk(kid: string): string {
   return JSON.stringify({ ...jwk, kid });
 }
 
+/** Generates one ES256 (P-256) private JWK encoded as a single dotenv-safe line. */
+function generateEs256PrivateJwk(kid: string): string {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = privateKey.export({ format: "jwk" });
+  return JSON.stringify({ ...jwk, alg: "ES256", use: "sig", kid });
+}
+
 function generateSecrets(): GeneratedSecret[] {
   const kids: Record<(typeof KEY_NAMES)[number], string> = {
     BROKER_ALPHA_PRIVATE_JWK: "broker-alpha-1",
@@ -52,11 +65,21 @@ function generateSecrets(): GeneratedSecret[] {
     FEDERATED_RP_PRIVATE_JWK: "fed-key-1",
     PLAYGROUND_RP_PRIVATE_JWK: "playground-key-1",
   };
+  const es256Kids: Record<(typeof ES256_KEY_NAMES)[number], string> = {
+    BROKER_ALPHA_ES256_PRIVATE_JWK: "broker-alpha-es256-1",
+    AUTHMD_PRIVATE_JWK: "authmd-es256-1",
+  };
 
-  const secrets: GeneratedSecret[] = KEY_NAMES.map((name) => ({
-    name,
-    value: generatePrivateJwk(kids[name]),
-  }));
+  const secrets: GeneratedSecret[] = [
+    ...KEY_NAMES.map((name) => ({
+      name,
+      value: generatePrivateJwk(kids[name]),
+    })),
+    ...ES256_KEY_NAMES.map((name) => ({
+      name,
+      value: generateEs256PrivateJwk(es256Kids[name]),
+    })),
+  ];
   secrets.push({
     name: ADMIN_NAME,
     value: randomBytes(32).toString("hex"),
@@ -77,7 +100,7 @@ function renderFile(secrets: GeneratedSecret[]): string {
 
 function main(): void {
   const force = process.argv.slice(2).includes("--force");
-  const names = [...KEY_NAMES, ADMIN_NAME];
+  const names = [...KEY_NAMES, ...ES256_KEY_NAMES, ADMIN_NAME];
 
   if (existsSync(OUTPUT_PATH) && !force) {
     console.log("PASS .env.secrets already exists; refusing to rotate secrets.");

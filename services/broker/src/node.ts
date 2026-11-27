@@ -27,15 +27,19 @@ import {
   applyMigrations,
   createNodeSqliteAdapter,
 } from "@demo-network/sqlite/node";
-import { generateEd25519KeyPair } from "@demo-network/shared-protocol";
+import {
+  generateEd25519KeyPair,
+  generateEs256KeyPair,
+} from "@demo-network/shared-protocol";
 
 import { loadBrokerConfig, nowEpochSeconds, type BrokerConfig } from "./config.ts";
-import { ensureBrokerKeyRow } from "./keys.ts";
+import { ensureBrokerEs256KeyRow, ensureBrokerKeyRow } from "./keys.ts";
 import { brokerMigrations } from "./migrations.ts";
 import { pruneExpiredSandboxData } from "./store.ts";
 
 const HOUR_MS = 60 * 60 * 1_000;
 const LOCAL_KEY_FILE = "broker-signing-key.json";
+const LOCAL_ES256_KEY_FILE = "broker-es256-signing-key.json";
 
 interface TypeScriptApi {
   JsxEmit: { ReactJSX: number };
@@ -125,6 +129,37 @@ async function resolveLocalPrivateJwk(
   return serialized;
 }
 
+/**
+ * Returns the configured ES256 private JWK as JSON, or a locally generated
+ * P-256 key persisted with mode 0600 next to the SQLite database. Never logs
+ * the key.
+ */
+async function resolveLocalEs256PrivateJwk(
+  config: BrokerConfig,
+  dataDir: string,
+): Promise<string> {
+  if (config.es256PrivateJwkRaw !== undefined) return config.es256PrivateJwkRaw;
+
+  const keyPath = join(dataDir, LOCAL_ES256_KEY_FILE);
+  if (existsSync(keyPath)) {
+    const raw = readFileSync(keyPath, "utf8");
+    try {
+      JSON.parse(raw);
+    } catch {
+      throw new Error(`Local ES256 signing key at ${keyPath} is not valid JSON.`);
+    }
+    chmodSync(keyPath, 0o600);
+    return raw;
+  }
+
+  const pair = await generateEs256KeyPair(config.es256KeyId);
+  const serialized = JSON.stringify(pair.privateJwk, null, 2);
+  writeFileSync(keyPath, `${serialized}\n`, { mode: 0o600 });
+  chmodSync(keyPath, 0o600);
+  console.log(`[broker] generated a local ES256 signing key at ${keyPath}`);
+  return serialized;
+}
+
 function readPort(): number {
   const raw = process.env.PORT?.trim() ?? "";
   const parsed = Number.parseInt(raw, 10);
@@ -151,8 +186,10 @@ async function main(): Promise<void> {
   await applyMigrations(db, brokerMigrations);
 
   const privateJwkRaw = await resolveLocalPrivateJwk(config, dataDir);
-  const appConfig = { ...config, privateJwkRaw, db };
+  const es256PrivateJwkRaw = await resolveLocalEs256PrivateJwk(config, dataDir);
+  const appConfig = { ...config, privateJwkRaw, es256PrivateJwkRaw, db };
   await ensureBrokerKeyRow(db, appConfig);
+  await ensureBrokerEs256KeyRow(db, appConfig);
   const app = createBrokerApp(appConfig);
 
   const runPrune = async (): Promise<void> => {

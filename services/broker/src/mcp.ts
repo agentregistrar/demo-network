@@ -27,7 +27,7 @@ import {
   createSandboxSession,
   enforceSandboxRateLimit,
   loadLiveSandboxSession,
-  mintSandboxAssertion,
+  mintOrNegotiateIdentity,
 } from "./sandbox.ts";
 import {
   firstSandboxAgentBySession,
@@ -68,6 +68,7 @@ const IdentityServiceArgsSchema = z
     service_url: z.string().min(1).max(2_048),
     session_id: z.string().min(1).max(128).optional(),
     agent_id: z.string().min(1).max(128).optional(),
+    require_fresh_auth: z.boolean().optional(),
   })
   .strict();
 
@@ -198,12 +199,13 @@ function toolFailure(error: unknown): {
       : error instanceof z.ZodError
         ? "The tool arguments are invalid."
         : "The sandbox tool failed unexpectedly.";
+  const extra = error instanceof BrokerApiError ? error.extra : {};
   return {
     isError: true,
     content: [
       {
         type: "text",
-        text: JSON.stringify({ error: { code, message } }),
+        text: JSON.stringify({ error: { code, message, ...extra } }),
       },
     ],
   };
@@ -289,12 +291,28 @@ function buildMcpServer(
         parsed.session_id,
         parsed.agent_id,
       );
-      const result = await mintSandboxAssertion(db, config, {
+      const result = await mintOrNegotiateIdentity(db, config, {
         session_id: target.session.id,
         agent_id: target.agent.id,
         service_url: parsed.service_url,
         purpose,
+        ...(parsed.require_fresh_auth !== undefined
+          ? { require_fresh_auth: parsed.require_fresh_auth }
+          : {}),
       });
+      if ("protocol" in result) {
+        return textResult({
+          protocol: result.protocol,
+          signup_request: result.signup_request,
+          auth_md: result.auth_md,
+          tos_status: result.tos_status,
+          tos_url: result.tos_url,
+          tos_sha256: result.tos_sha256,
+          assertion_jti: result.assertion_jti,
+          fallback_login_hint: result.fallback_login_hint,
+          next_steps: result.next_steps,
+        });
+      }
       const claims = result.decoded_claims as { jti?: unknown };
       return textResult({
         prepared_request: {
@@ -319,11 +337,12 @@ function buildMcpServer(
     {
       title: "Identity signup",
       description:
-        "Mint a Contract A signup assertion for a provider and return a ready-to-send HTTP request.",
+        "Prepare an autonomous signup request for a service URL. Auto-negotiates Agent Identity Protocol (/.well-known/agent-signup.json) first and falls back to auth.md / ID-JAG (/.well-known/oauth-protected-resource) automatically.",
       inputSchema: {
         service_url: z.string().min(1),
         session_id: z.string().optional(),
         agent_id: z.string().optional(),
+        require_fresh_auth: z.boolean().optional(),
       },
     },
     identityTool("signup"),
@@ -334,11 +353,12 @@ function buildMcpServer(
     {
       title: "Identity login",
       description:
-        "Mint a Contract A Day-2 login assertion for a provider and return a ready-to-send HTTP request.",
+        "Prepare a Day-2 login or refreshed identity assertion for a service URL (supports both Agent Identity Protocol and auth.md / ID-JAG).",
       inputSchema: {
         service_url: z.string().min(1),
         session_id: z.string().optional(),
         agent_id: z.string().optional(),
+        require_fresh_auth: z.boolean().optional(),
       },
     },
     identityTool("login"),

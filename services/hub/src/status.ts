@@ -1,5 +1,5 @@
 /**
- * Bounded live status for all seven demo hosts.
+ * Bounded live status for all eight demo hosts.
  *
  * Peer host probes go through the SSRF-safe fetcher with a five-second timeout
  * and a 64 KiB body cap, while Hub reports itself directly without an outbound
@@ -23,7 +23,8 @@ export type StatusTargetKey =
   | "rp_directory"
   | "reference"
   | "federated"
-  | "unverified";
+  | "unverified"
+  | "authmd";
 
 export type TargetProbeStatus = "up" | "degraded" | "unreachable";
 
@@ -243,6 +244,54 @@ async function probeProvider(
   };
 }
 
+async function probeAuthMdProvider(
+  label: string,
+  origin: string,
+  allowLoopback: boolean,
+): Promise<HostStatus> {
+  const startedAt = Date.now();
+  const [health, prm, asMetadata] = await Promise.all([
+    probeJson(`${origin}/health`, allowLoopback),
+    probeJson(`${origin}/.well-known/oauth-protected-resource`, allowLoopback),
+    probeJson(`${origin}/.well-known/oauth-authorization-server`, allowLoopback),
+  ]);
+
+  const healthy = healthOk(health);
+  const prmRecord = asRecord(prm.json);
+  const asRecordObj = asRecord(asMetadata.json);
+  const agentAuth = asRecord(asRecordObj?.agent_auth);
+  const prmOk = prm.status === 200 && asString(prmRecord?.resource) !== null;
+  const asOk = asMetadata.status === 200 && agentAuth !== null;
+  const auxiliaryOk = prmOk && asOk;
+
+  return {
+    label,
+    role: healthRole(health) ?? "provider-authmd",
+    origin,
+    status: statusFrom(healthy, auxiliaryOk),
+    health_ok: healthy,
+    latency_ms: Date.now() - startedAt,
+    attestation_mode: auxiliaryOk ? "auth.md" : null,
+    detail: {
+      resource: asString(prmRecord?.resource),
+      issuer: asString(asRecordObj?.issuer),
+      identity_endpoint: asString(agentAuth?.identity_endpoint),
+      identity_types_supported: Array.isArray(agentAuth?.identity_types_supported)
+        ? agentAuth.identity_types_supported
+        : null,
+    },
+    error: healthy
+      ? !prmOk
+        ? prm.error ?? `PRM probe returned HTTP ${prm.status}.`
+        : !asOk
+          ? asMetadata.error ??
+            `AS metadata probe returned HTTP ${asMetadata.status}.`
+          : null
+      : firstError(health, prm, asMetadata) ??
+        `Health probe returned HTTP ${health.status}.`,
+  };
+}
+
 async function probeDirectory(
   origin: string,
   allowLoopback: boolean,
@@ -268,33 +317,55 @@ async function probeDirectory(
 async function probeAll(
   config: HubConfig,
 ): Promise<Record<StatusTargetKey, HostStatus>> {
-  const [hub, alpha, beta, rpDirectory, reference, federated, unverified] =
-    await Promise.all([
-      probeHub(config),
-      probeBroker("Broker Alpha", config.alpha, config.allowLoopback),
-      probeBroker("Broker Beta", config.beta, config.allowLoopback),
-      probeDirectory(config.rpDirectory, config.allowLoopback),
-      probeProvider(
-        "Reference Provider",
-        "provider-reference",
-        config.reference,
-        config.allowLoopback,
-      ),
-      probeProvider(
-        "Federated Provider",
-        "provider-federated",
-        config.federated,
-        config.allowLoopback,
-      ),
-      probeProvider(
-        "Unverified Provider",
-        "provider-unverified",
-        config.unverified,
-        config.allowLoopback,
-      ),
-    ]);
+  const [
+    hub,
+    alpha,
+    beta,
+    rpDirectory,
+    reference,
+    federated,
+    unverified,
+    authmd,
+  ] = await Promise.all([
+    probeHub(config),
+    probeBroker("Broker Alpha", config.alpha, config.allowLoopback),
+    probeBroker("Broker Beta", config.beta, config.allowLoopback),
+    probeDirectory(config.rpDirectory, config.allowLoopback),
+    probeProvider(
+      "Reference Provider",
+      "provider-reference",
+      config.reference,
+      config.allowLoopback,
+    ),
+    probeProvider(
+      "Federated Provider",
+      "provider-federated",
+      config.federated,
+      config.allowLoopback,
+    ),
+    probeProvider(
+      "Unverified Provider",
+      "provider-unverified",
+      config.unverified,
+      config.allowLoopback,
+    ),
+    probeAuthMdProvider(
+      "auth.md Provider",
+      config.authmd,
+      config.allowLoopback,
+    ),
+  ]);
 
-  return { hub, alpha, beta, rp_directory: rpDirectory, reference, federated, unverified };
+  return {
+    hub,
+    alpha,
+    beta,
+    rp_directory: rpDirectory,
+    reference,
+    federated,
+    unverified,
+    authmd,
+  };
 }
 
 function buildReport(
@@ -329,6 +400,7 @@ export async function getNetworkStatus(
     config.reference,
     config.federated,
     config.unverified,
+    config.authmd,
   ].join("|");
   const now = Date.now();
 

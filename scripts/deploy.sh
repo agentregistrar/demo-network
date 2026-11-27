@@ -7,7 +7,7 @@
 #
 # Targets:
 #   hub | alpha | beta | rp-directory | reference | federated | unverified |
-#   playground | all
+#   authmd | playground | all
 #
 # Before deploying:
 #   1. `pnpm security:check`
@@ -38,6 +38,7 @@ VALID_TARGETS=(
   reference
   federated
   unverified
+  authmd
   playground
   all
 )
@@ -129,6 +130,7 @@ config_for() {
     reference) echo "${REFERENCE_CONFIG:-services/provider-reference/wrangler.deploy.jsonc}" ;;
     federated) echo "${FEDERATED_CONFIG:-services/provider-federated/wrangler.deploy.jsonc}" ;;
     unverified) echo "${UNVERIFIED_CONFIG:-services/provider-unverified/wrangler.deploy.jsonc}" ;;
+    authmd) echo "${AUTHMD_CONFIG:-services/provider-authmd/wrangler.deploy.jsonc}" ;;
     playground) echo "${PLAYGROUND_CONFIG:-services/provider-reference/wrangler.playground.deploy.jsonc}" ;;
     *) echo "FAIL no config for $1" >&2; exit 1 ;;
   esac
@@ -170,6 +172,7 @@ prepare_secrets() {
       ;;
     alpha)
       add_secret BROKER_PRIVATE_JWK "$(read_secret BROKER_ALPHA_PRIVATE_JWK)"
+      add_secret BROKER_ES256_PRIVATE_JWK "$(read_secret BROKER_ALPHA_ES256_PRIVATE_JWK)"
       add_secret BROKER_ADMIN_TOKEN "$(read_secret DEMO_ADMIN_TOKEN)"
       ;;
     beta)
@@ -199,6 +202,10 @@ prepare_secrets() {
         add_secret ORIGIN_VERIFY_TOKEN "$ORIGIN_VERIFY_TOKEN"
       fi
       ;;
+    authmd)
+      add_secret AUTHMD_PRIVATE_JWK "$(read_secret AUTHMD_PRIVATE_JWK)"
+      add_secret DEMO_ADMIN_TOKEN "$(read_secret DEMO_ADMIN_TOKEN)"
+      ;;
     rp-directory | unverified)
       # Stateless or deliberately keyless: no Worker secrets.
       ;;
@@ -225,6 +232,7 @@ deploy_target() {
     reference) apply_migrations "$target" "$config" "${REFERENCE_D1_DATABASE:-}" ;;
     federated) apply_migrations "$target" "$config" "${FEDERATED_D1_DATABASE:-}" ;;
     unverified) apply_migrations "$target" "$config" "${UNVERIFIED_D1_DATABASE:-}" ;;
+    authmd) apply_migrations "$target" "$config" "${AUTHMD_D1_DATABASE:-}" ;;
     playground) apply_migrations "$target" "$config" "${PLAYGROUND_D1_DATABASE:-}" ;;
     hub | rp-directory) : ;;
     *) echo "FAIL unknown target $target" >&2; exit 1 ;;
@@ -242,7 +250,7 @@ deploy_target() {
 }
 
 if [ "$TARGET" = "all" ]; then
-  for target in hub alpha beta rp-directory reference federated unverified playground; do
+  for target in hub alpha beta rp-directory reference federated unverified authmd playground; do
     deploy_target "$target"
   done
 else

@@ -1,7 +1,7 @@
 /**
  * Demo RP Directory Hono application.
  *
- * A single stateless page lists the three simulated relying parties hosted
+ * A single stateless page lists the four simulated relying parties hosted
  * under `agentregistrardemorp.com`, probes each one through the SSRF-safe
  * fetcher, caches the result for ten seconds per isolate, and funnels visitors
  * to the interactive Hub and the production Agent Registrar service.
@@ -35,6 +35,9 @@ import {
 
 const HEALTH_PATH = "/health";
 const DISCOVERY_PATH = "/.well-known/agent-signup.json";
+const AUTH_MD_PATH = "/auth.md";
+const PRM_PATH = "/.well-known/oauth-protected-resource";
+const AS_METADATA_PATH = "/.well-known/oauth-authorization-server";
 const TERMS_PATH = "/terms";
 
 /** In-isolate cache lifetime for provider probes. */
@@ -45,6 +48,7 @@ type ProbeStatus = "up" | "degraded" | "unreachable";
 
 interface ProviderProbe {
   key: DirectoryProvider["key"];
+  protocol: "aip" | "auth.md";
   name: string;
   origin: string;
   summary: string;
@@ -118,6 +122,58 @@ async function probeProvider(
   allowLoopback: boolean,
 ): Promise<ProviderProbe> {
   const startedAt = Date.now();
+  const protocol: "aip" | "auth.md" =
+    provider.protocol ?? (provider.key === "authmd" ? "auth.md" : "aip");
+
+  if (protocol === "auth.md") {
+    const [health, prm, asMetadata] = await Promise.all([
+      probeJson(`${provider.origin}${HEALTH_PATH}`, allowLoopback),
+      probeJson(`${provider.origin}${PRM_PATH}`, allowLoopback),
+      probeJson(`${provider.origin}${AS_METADATA_PATH}`, allowLoopback),
+    ]);
+
+    const healthRecord = asRecord(health.json);
+    const healthOk = health.status === 200 && healthRecord?.ok === true;
+    const prmRecord = asRecord(prm.json);
+    const asRecordObj = asRecord(asMetadata.json);
+    const agentAuth = asRecord(asRecordObj?.agent_auth);
+    const prmOk = prm.status === 200 && asString(prmRecord?.resource) !== null;
+    const asOk = asMetadata.status === 200 && agentAuth !== null;
+    const discoveryOk = prmOk && asOk;
+
+    const status: ProbeStatus = healthOk
+      ? discoveryOk
+        ? "up"
+        : "degraded"
+      : "unreachable";
+
+    let error: string | null = null;
+    if (!healthOk) {
+      error = health.error ?? `Health probe returned HTTP ${health.status}.`;
+    } else if (!prmOk) {
+      error = prm.error ?? `PRM probe returned HTTP ${prm.status}.`;
+    } else if (!asOk) {
+      error =
+        asMetadata.error ??
+        `AS metadata probe returned HTTP ${asMetadata.status}.`;
+    }
+
+    return {
+      key: provider.key,
+      protocol,
+      name: provider.name,
+      origin: provider.origin,
+      summary: provider.summary,
+      status,
+      health_ok: healthOk,
+      attestation_mode: discoveryOk ? "auth.md" : null,
+      audience: asString(prmRecord?.resource),
+      provider_name: asString(prmRecord?.resource_name) ?? provider.name,
+      latency_ms: Date.now() - startedAt,
+      error,
+    };
+  }
+
   const [health, discovery] = await Promise.all([
     probeJson(`${provider.origin}${HEALTH_PATH}`, allowLoopback),
     probeJson(`${provider.origin}${DISCOVERY_PATH}`, allowLoopback),
@@ -150,6 +206,7 @@ async function probeProvider(
 
   return {
     key: provider.key,
+    protocol,
     name: provider.name,
     origin: provider.origin,
     summary: provider.summary,
@@ -216,6 +273,7 @@ function statusTone(status: ProbeStatus): "good" | "warn" | "bad" {
 
 function attestationLabel(mode: string | null): string {
   if (mode === null) return "attestation mode unknown";
+  if (mode === "auth.md") return "auth.md v0.6.0 / ID-JAG";
   if (mode === "broker") return "broker-managed attestation";
   if (mode === "provider") return "provider-managed attestation";
   if (mode === "none") return "no attestation";
@@ -223,6 +281,115 @@ function attestationLabel(mode: string | null): string {
 }
 
 function providerCard(probe: ProviderProbe): ReturnType<typeof jsx> {
+  const isAuthMd = probe.protocol === "auth.md";
+  const endpoints = isAuthMd
+    ? [
+        {
+          method: "GET",
+          path: `${probe.origin}/`,
+          description: "Provider landing page and protocol surface",
+        },
+        {
+          method: "GET",
+          path: `${probe.origin}${AUTH_MD_PATH}`,
+          description: "Agent auth.md v0.6.0 runbook",
+        },
+        {
+          method: "GET",
+          path: `${probe.origin}${PRM_PATH}`,
+          description: "RFC 9728 Protected Resource Metadata",
+        },
+        {
+          method: "GET",
+          path: `${probe.origin}${AS_METADATA_PATH}`,
+          description: "RFC 8414 Authorization Server Metadata (agent_auth)",
+        },
+        {
+          method: "GET",
+          path: `${probe.origin}${TERMS_PATH}`,
+          description: "Terms of service",
+        },
+      ]
+    : [
+        {
+          method: "GET",
+          path: `${probe.origin}/`,
+          description: "Provider landing page and protocol surface",
+        },
+        {
+          method: "GET",
+          path: `${probe.origin}${DISCOVERY_PATH}`,
+          description: "Contract D.1 discovery document",
+        },
+        {
+          method: "GET",
+          path: `${probe.origin}${TERMS_PATH}`,
+          description: "Exact plain-text terms hashed by the broker",
+        },
+      ];
+
+  const footerLinks = isAuthMd
+    ? jsx(
+        "ul",
+        { class: "demo-footer-links" },
+        jsx(
+          "li",
+          null,
+          jsx("a", { href: `${probe.origin}/` }, "Provider home"),
+        ),
+        jsx(
+          "li",
+          null,
+          jsx("a", { href: `${probe.origin}${AUTH_MD_PATH}` }, "auth.md runbook"),
+        ),
+        jsx(
+          "li",
+          null,
+          jsx(
+            "a",
+            { href: `${probe.origin}${PRM_PATH}` },
+            "Protected resource metadata",
+          ),
+        ),
+        jsx(
+          "li",
+          null,
+          jsx(
+            "a",
+            { href: `${probe.origin}${AS_METADATA_PATH}` },
+            "Authorization server metadata",
+          ),
+        ),
+        jsx(
+          "li",
+          null,
+          jsx("a", { href: `${probe.origin}${TERMS_PATH}` }, "Terms of service"),
+        ),
+      )
+    : jsx(
+        "ul",
+        { class: "demo-footer-links" },
+        jsx(
+          "li",
+          null,
+          jsx("a", { href: `${probe.origin}/` }, "Provider home"),
+        ),
+        jsx(
+          "li",
+          null,
+          jsx(
+            "a",
+            { href: `${probe.origin}${DISCOVERY_PATH}` },
+            "Discovery document",
+          ),
+        ),
+        jsx(
+          "li",
+          null,
+          jsx("a", { href: `${probe.origin}${TERMS_PATH}` }, "Terms of service"),
+        ),
+      );
+
   return jsx(
     Card,
     { title: probe.name },
@@ -249,49 +416,9 @@ function providerCard(probe: ProviderProbe): ReturnType<typeof jsx> {
           "Last probe error: ",
           jsx("code", null, probe.error),
         ),
-    jsx(EndpointList, {
-      endpoints: [
-        {
-          method: "GET",
-          path: `${probe.origin}/`,
-          description: "Provider landing page and protocol surface",
-        },
-        {
-          method: "GET",
-          path: `${probe.origin}${DISCOVERY_PATH}`,
-          description: "Contract D.1 discovery document",
-        },
-        {
-          method: "GET",
-          path: `${probe.origin}${TERMS_PATH}`,
-          description: "Exact plain-text terms hashed by the broker",
-        },
-      ],
-    }),
-    jsx(
-      "ul",
-      { class: "demo-footer-links" },
-      jsx(
-        "li",
-        null,
-        jsx("a", { href: `${probe.origin}/` }, "Provider home"),
-      ),
-      jsx(
-        "li",
-        null,
-        jsx(
-          "a",
-          { href: `${probe.origin}${DISCOVERY_PATH}` },
-          "Discovery document",
-        ),
-      ),
-      jsx(
-        "li",
-        null,
-        jsx("a", { href: `${probe.origin}${TERMS_PATH}` }, "Terms of service"),
-      ),
-    ),
-    jsx(ValidatorSnippet, { origin: probe.origin }),
+    jsx(EndpointList, { endpoints }),
+    footerLinks,
+    isAuthMd ? null : jsx(ValidatorSnippet, { origin: probe.origin }),
   );
 }
 
@@ -314,7 +441,7 @@ function directoryPage(
     jsx(
       "p",
       null,
-      "Each provider implements the Agent Identity Protocol v2.3.0 wire contract. The live probe below shows whether the host is reachable and which attestation mode its discovery document publishes. Discovery is checked for reachability only; signatures are not verified on this page.",
+      "The four simulated relying parties cover the Agent Identity Protocol v2.3.0 wire contract (Reference, Federated, and Unverified providers) alongside WorkOS auth.md v0.6.0 / ID-JAG interoperability (auth.md Provider). The live probe below shows whether each host is reachable and which discovery profile it publishes. Discovery is checked for reachability only; signatures are not verified on this page.",
     ),
     jsx(
       "p",
@@ -364,7 +491,7 @@ function directoryPage(
       active: "directory",
       title: "Demo Providers Directory",
       description:
-        "Simulated Agent Identity Protocol v2.3.0 relying parties in the Agent Registrar Demo Network.",
+        "Four simulated relying parties (Agent Identity Protocol v2.3.0 and auth.md v0.6.0 / ID-JAG) in the Agent Registrar Demo Network.",
       network,
     },
     children,

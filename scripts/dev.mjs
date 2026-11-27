@@ -34,6 +34,7 @@ const DIRECTORY_ORIGIN = "http://127.0.0.1:4103";
 const REFERENCE_ORIGIN = "http://127.0.0.1:4111";
 const FEDERATED_ORIGIN = "http://127.0.0.1:4112";
 const UNVERIFIED_ORIGIN = "http://127.0.0.1:4113";
+const AUTHMD_ORIGIN = "http://127.0.0.1:4114";
 
 const READY_TIMEOUT_MS = 120_000;
 const REFRESH_TIMEOUT_MS = 120_000;
@@ -106,6 +107,20 @@ function generateSigningKey(kid) {
   };
 }
 
+function generateEs256SigningKey(kid) {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const privateJwk = privateKey.export({ format: "jwk" });
+  return {
+    kid,
+    privateJwkJson: JSON.stringify({
+      ...privateJwk,
+      alg: "ES256",
+      use: "sig",
+      kid,
+    }),
+  };
+}
+
 function resetDisposableData() {
   if (process.env.KEEP_DEMO_DATA === "1") {
     mkdirSync(DATA_ROOT, { recursive: true });
@@ -126,6 +141,7 @@ function networkLinks() {
     PROVIDER_REFERENCE_URL: REFERENCE_ORIGIN,
     PROVIDER_FEDERATED_URL: FEDERATED_ORIGIN,
     PROVIDER_UNVERIFIED_URL: UNVERIFIED_ORIGIN,
+    PROVIDER_AUTHMD_URL: AUTHMD_ORIGIN,
   };
 }
 
@@ -387,9 +403,11 @@ function startBrokers(keys) {
       BROKER_LABEL: "Sandbox Broker Alpha",
       BROKER_ISSUER: ALPHA_ORIGIN,
       BROKER_KEY_ID: "broker-alpha-1",
+      BROKER_ES256_KEY_ID: "broker-alpha-es256-1",
       DEMO_PROVIDER: "reference",
       BROKER_ADMIN_TOKEN: adminToken,
       BROKER_ALPHA_PRIVATE_JWK: keys.alphaPrivateJwk,
+      BROKER_ALPHA_ES256_PRIVATE_JWK: keys.alphaEs256PrivateJwk,
       PORT: "4101",
       SQLITE_PATH: join(DATA_ROOT, "alpha", "broker.sqlite"),
     },
@@ -420,6 +438,7 @@ function printTable() {
     ["Reference Provider", REFERENCE_ORIGIN, "broker attestation"],
     ["Federated Provider", FEDERATED_ORIGIN, "provider attestation"],
     ["Unverified Provider", UNVERIFIED_ORIGIN, "no attestation"],
+    ["auth.md Provider", AUTHMD_ORIGIN, "auth.md v0.6.0 / ID-JAG"],
   ];
   const width = Math.max(...rows.map((row) => row[0].length));
   log("");
@@ -431,22 +450,25 @@ function printTable() {
   log("");
   log("  Workbench:  http://127.0.0.1:4100/workbench");
   log("  Smoke test: pnpm smoke");
-  log("  Press Ctrl+C to stop all seven services.");
+  log("  Press Ctrl+C to stop all eight services.");
   log("");
 }
 
 async function main() {
   installLauncherWatchdog();
-  log("[dev] generating four ephemeral Ed25519 signing keys (values are not logged)");
+  log("[dev] generating ephemeral Ed25519 and ES256 signing keys (values are not logged)");
   const alphaKey = generateSigningKey("broker-alpha-1");
+  const alphaEs256Key = generateEs256SigningKey("broker-alpha-es256-1");
   const betaKey = generateSigningKey("broker-beta-1");
   const referenceKey = generateSigningKey("ref-key-1");
   const federatedKey = generateSigningKey("fed-key-1");
+  const authmdEs256Key = generateEs256SigningKey("authmd-es256-1");
 
   resetDisposableData();
 
   startBrokers({
     alphaPrivateJwk: alphaKey.privateJwkJson,
+    alphaEs256PrivateJwk: alphaEs256Key.privateJwkJson,
     betaPrivateJwk: betaKey.privateJwkJson,
   });
   const alpha = services.get("alpha");
@@ -519,6 +541,20 @@ async function main() {
       SQLITE_PATH: join(DATA_ROOT, "unverified", "provider.sqlite"),
     },
   });
+  startService("provider-authmd", {
+    label: "provider-authmd",
+    origin: AUTHMD_ORIGIN,
+    cwd: join(ROOT, "services", "provider-authmd"),
+    env: {
+      PROVIDER_ORIGIN: AUTHMD_ORIGIN,
+      PROVIDER_NAME: "Demo auth.md Provider",
+      TRUSTED_ISSUERS: ALPHA_ORIGIN,
+      AUTHMD_KEY_ID: "authmd-es256-1",
+      AUTHMD_PRIVATE_JWK: authmdEs256Key.privateJwkJson,
+      PORT: "4114",
+      SQLITE_PATH: join(DATA_ROOT, "authmd", "provider.sqlite"),
+    },
+  });
   startService("hub", {
     label: "hub",
     origin: HUB_ORIGIN,
@@ -531,6 +567,7 @@ async function main() {
       PROVIDER_REFERENCE_URL: REFERENCE_ORIGIN,
       PROVIDER_FEDERATED_URL: FEDERATED_ORIGIN,
       PROVIDER_UNVERIFIED_URL: UNVERIFIED_ORIGIN,
+      PROVIDER_AUTHMD_URL: AUTHMD_ORIGIN,
       PORT: "4100",
     },
   });
@@ -544,12 +581,13 @@ async function main() {
       PROVIDER_REFERENCE_URL: REFERENCE_ORIGIN,
       PROVIDER_FEDERATED_URL: FEDERATED_ORIGIN,
       PROVIDER_UNVERIFIED_URL: UNVERIFIED_ORIGIN,
+      PROVIDER_AUTHMD_URL: AUTHMD_ORIGIN,
       PORT: "4103",
     },
   });
 
   await Promise.all([...services.values()].map((service) => waitForHealth(service)));
-  log("[dev] all seven services report healthy");
+  log("[dev] all eight services report healthy");
 
   await refreshFederatedAttestation();
 

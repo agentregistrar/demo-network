@@ -1,7 +1,7 @@
 // Cloudflare Workers template for the stateless Agent Registrar Demo Hub.
 //
 // Copy to `wrangler.deploy.jsonc` (gitignored) before deploying. The Hub has no
-// database binding; it probes and drives the six peer hosts over HTTPS.
+// database binding; it probes and drives the seven peer hosts over HTTPS.
 //
 // Secrets (set with `wrangler secret put`, never in `vars`):
 //   DEMO_ADMIN_TOKEN  operator-only token forwarded to provider demo routes
@@ -21,6 +21,7 @@
     "PROVIDER_REFERENCE_URL": "https://reference.agentregistrardemorp.com",
     "PROVIDER_FEDERATED_URL": "https://federated.agentregistrardemorp.com",
     "PROVIDER_UNVERIFIED_URL": "https://unverified.agentregistrardemorp.com",
+    "PROVIDER_AUTHMD_URL": "https://authmd.agentregistrardemorp.com",
     "SANDBOX_ALLOW_LOOPBACK": "false"
   }
 }

@@ -1,7 +1,7 @@
 /**
  * Demo RP Directory configuration.
  *
- * The directory is stateless: it only needs its own public origin, the three
+ * The directory is stateless: it only needs its own public origin, the four
  * provider origins it links to, and the Hub origin used for the funnel CTA.
  * HTTPS is required except for the documented local-development exception:
  * loopback HTTP origins are accepted only when `SANDBOX_ALLOW_LOOPBACK=true`.
@@ -13,6 +13,7 @@ export interface RpDirectoryEnv {
   PROVIDER_REFERENCE_URL?: string;
   PROVIDER_FEDERATED_URL?: string;
   PROVIDER_UNVERIFIED_URL?: string;
+  PROVIDER_AUTHMD_URL?: string;
   HUB_URL?: string;
   SANDBOX_ALLOW_LOOPBACK?: string;
   PORT?: string;
@@ -22,7 +23,8 @@ export interface RpDirectoryEnv {
 /** One simulated provider shown on the directory page. */
 export interface DirectoryProvider {
   /** Stable key used for CSS classes and probe labels. */
-  key: "reference" | "federated" | "unverified";
+  key: "reference" | "federated" | "unverified" | "authmd";
+  protocol?: "aip" | "auth.md";
   name: string;
   origin: string;
   summary: string;
@@ -47,6 +49,8 @@ export const DEFAULT_PROVIDER_FEDERATED_URL =
   "https://federated.agentregistrardemorp.com";
 export const DEFAULT_PROVIDER_UNVERIFIED_URL =
   "https://unverified.agentregistrardemorp.com";
+export const DEFAULT_PROVIDER_AUTHMD_URL =
+  "https://authmd.agentregistrardemorp.com";
 
 const DEV_HOSTNAMES = new Set(["localhost", "127.0.0.1"]);
 
@@ -159,6 +163,12 @@ export function loadRpDirectoryConfig(
     "PROVIDER_UNVERIFIED_URL",
     allowLoopback,
   );
+  const { origin: authmd } = resolvePublicOrigin(
+    readString(env, "PROVIDER_AUTHMD_URL"),
+    DEFAULT_PROVIDER_AUTHMD_URL,
+    "PROVIDER_AUTHMD_URL",
+    allowLoopback,
+  );
 
   return {
     env,
@@ -169,6 +179,7 @@ export function loadRpDirectoryConfig(
     providers: [
       {
         key: "reference",
+        protocol: "aip",
         name: "Reference Provider",
         origin: reference,
         summary:
@@ -176,6 +187,7 @@ export function loadRpDirectoryConfig(
       },
       {
         key: "federated",
+        protocol: "aip",
         name: "Federated Provider",
         origin: federated,
         summary:
@@ -183,10 +195,19 @@ export function loadRpDirectoryConfig(
       },
       {
         key: "unverified",
+        protocol: "aip",
         name: "Unverified Provider",
         origin: unverified,
         summary:
           "Minimal conformant relying party with no attestation. It shows why the default verify policy fails closed for unproven providers.",
+      },
+      {
+        key: "authmd",
+        protocol: "auth.md",
+        name: "auth.md Provider",
+        origin: authmd,
+        summary:
+          "Simulated WorkOS auth.md v0.6.0 service with ES256 ID-JAG verification, claim ceremony, and RFC 8935 SET revocation.",
       },
     ],
   };

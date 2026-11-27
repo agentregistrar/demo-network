@@ -34,6 +34,7 @@ import {
   ensureProviderAttestation,
   issueAttestation,
 } from "./attestation.ts";
+import { registerAuthMdApprovalRoutes } from "./auth-md.ts";
 import { registerEphemeralProviderRoutes } from "./ephemeral-providers.ts";
 import { registerInboxRoutes } from "./inbox.ts";
 import { registerMcpRoutes } from "./mcp.ts";
@@ -748,6 +749,7 @@ export function createBrokerApp(config: BrokerAppConfig): Hono {
   app.use("/api/sandbox/*", sandboxCors);
   registerInboxRoutes(app, db, config);
   registerSandboxRoutes(app, db, config);
+  registerAuthMdApprovalRoutes(app, db, config);
   registerEphemeralProviderRoutes(app, db, config);
   registerMcpRoutes(app, db, config);
 

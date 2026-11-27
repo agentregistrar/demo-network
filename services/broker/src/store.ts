@@ -24,6 +24,7 @@ export interface SandboxSessionRow {
   provider_policies_json: string;
   created_at: number;
   expires_at: number;
+  last_authenticated_at: number;
 }
 
 export interface SandboxAgentRow {
@@ -138,12 +139,52 @@ export interface RateLimitRow {
   window_start: number;
 }
 
+export type AuthMdApprovalStatus = "pending" | "approved" | "denied";
+
+export interface AuthMdApprovalRow {
+  id: string;
+  session_id: string;
+  origin: string;
+  resource: string;
+  status: AuthMdApprovalStatus;
+  created_at: number;
+  approved_at: number | null;
+  expires_at: number;
+}
+
+export interface AuthMdAssertionRow {
+  jti: string;
+  session_id: string;
+  agent_id: string;
+  origin: string;
+  resource: string;
+  as_issuer: string;
+  events_endpoint: string | null;
+  tos_url: string | null;
+  tos_sha256: string | null;
+  revoked_at: number | null;
+  created_at: number;
+}
+
+export interface AuthMdProspectSignalRow {
+  id: string;
+  origin: string;
+  resource: string | null;
+  as_issuer: string | null;
+  identity_types_json: string;
+  supports_id_jag: number;
+  events_supported_json: string;
+  detected_at: number;
+}
+
 export interface PruneCounts {
   sandbox_sessions: number;
   sandbox_agents: number;
   mcp_tokens: number;
   virtual_inbox: number;
   tos_acceptances: number;
+  auth_md_approvals: number;
+  auth_md_assertions: number;
   ephemeral_providers: number;
   provider_keys: number;
   attestations: number;
@@ -231,6 +272,18 @@ export async function retireActiveBrokerKeysExcept(
     db,
     `UPDATE broker_keys SET status = 'retired'
       WHERE status = 'active' AND kid <> ?`,
+    [kid],
+  );
+}
+
+export async function retireBrokerKey(
+  db: SqliteDb,
+  kid: string,
+): Promise<void> {
+  await run(
+    db,
+    `UPDATE broker_keys SET status = 'retired'
+      WHERE kid = ? AND status = 'active'`,
     [kid],
   );
 }
@@ -561,8 +614,9 @@ export async function insertSandboxSession(
     db,
     `INSERT INTO sandbox_sessions
        (id, human_id, human_name, human_email, default_rp_policy,
-        trusted_brokers_json, provider_policies_json, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        trusted_brokers_json, provider_policies_json, created_at, expires_at,
+        last_authenticated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       session.id,
       session.human_id,
@@ -573,7 +627,20 @@ export async function insertSandboxSession(
       session.provider_policies_json,
       session.created_at,
       session.expires_at,
+      session.last_authenticated_at,
     ],
+  );
+}
+
+export async function updateSandboxSessionAuthTime(
+  db: SqliteDb,
+  sessionId: string,
+  authTime: number,
+): Promise<void> {
+  await run(
+    db,
+    `UPDATE sandbox_sessions SET last_authenticated_at = ? WHERE id = ?`,
+    [authTime, sessionId],
   );
 }
 
@@ -788,6 +855,197 @@ export async function countVirtualInboxBySession(
 }
 
 // ---------------------------------------------------------------------------
+// Auth.md approvals, assertions, and prospect signals
+// ---------------------------------------------------------------------------
+
+export async function insertAuthMdApproval(
+  db: SqliteDb,
+  row: AuthMdApprovalRow,
+): Promise<void> {
+  await run(
+    db,
+    `INSERT INTO auth_md_approvals
+       (id, session_id, origin, resource, status, created_at, approved_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id,
+      row.session_id,
+      row.origin,
+      row.resource,
+      row.status,
+      row.created_at,
+      row.approved_at,
+      row.expires_at,
+    ],
+  );
+}
+
+export async function authMdApprovalById(
+  db: SqliteDb,
+  id: string,
+): Promise<AuthMdApprovalRow | null> {
+  return first<AuthMdApprovalRow>(
+    db,
+    `SELECT * FROM auth_md_approvals WHERE id = ?`,
+    [id],
+  );
+}
+
+export async function latestApprovedAuthMdOrigin(
+  db: SqliteDb,
+  sessionId: string,
+  origin: string,
+  nowEpoch: number,
+): Promise<AuthMdApprovalRow | null> {
+  return first<AuthMdApprovalRow>(
+    db,
+    `SELECT * FROM auth_md_approvals
+      WHERE session_id = ?
+        AND origin = ?
+        AND status = 'approved'
+        AND expires_at > ?
+      ORDER BY approved_at DESC, created_at DESC, id DESC LIMIT 1`,
+    [sessionId, origin, nowEpoch],
+  );
+}
+
+export async function updateAuthMdApprovalStatus(
+  db: SqliteDb,
+  id: string,
+  status: AuthMdApprovalStatus,
+  approvedAt: number | null,
+): Promise<number> {
+  return run(
+    db,
+    `UPDATE auth_md_approvals SET status = ?, approved_at = ? WHERE id = ?`,
+    [status, approvedAt, id],
+  );
+}
+
+export async function insertAuthMdAssertion(
+  db: SqliteDb,
+  row: AuthMdAssertionRow,
+): Promise<void> {
+  await run(
+    db,
+    `INSERT INTO auth_md_assertions
+       (jti, session_id, agent_id, origin, resource, as_issuer, events_endpoint,
+        tos_url, tos_sha256, revoked_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.jti,
+      row.session_id,
+      row.agent_id,
+      row.origin,
+      row.resource,
+      row.as_issuer,
+      row.events_endpoint,
+      row.tos_url,
+      row.tos_sha256,
+      row.revoked_at,
+      row.created_at,
+    ],
+  );
+}
+
+export async function activeAuthMdAssertionsByAgent(
+  db: SqliteDb,
+  agentId: string,
+): Promise<AuthMdAssertionRow[]> {
+  return all<AuthMdAssertionRow>(
+    db,
+    `SELECT * FROM auth_md_assertions
+      WHERE agent_id = ? AND revoked_at IS NULL
+      ORDER BY created_at DESC, jti DESC`,
+    [agentId],
+  );
+}
+
+export async function countOtherActiveAgentsForAuthMdService(
+  db: SqliteDb,
+  sessionId: string,
+  excludeAgentId: string,
+  asIssuer: string,
+  eventsEndpoint: string | null,
+): Promise<number> {
+  const sql =
+    eventsEndpoint === null
+      ? `SELECT COUNT(DISTINCT a.agent_id) AS count
+           FROM auth_md_assertions a
+           JOIN sandbox_agents sa ON sa.id = a.agent_id
+          WHERE a.session_id = ?
+            AND a.agent_id <> ?
+            AND a.as_issuer = ?
+            AND a.events_endpoint IS NULL
+            AND a.revoked_at IS NULL
+            AND sa.status = 'active'`
+      : `SELECT COUNT(DISTINCT a.agent_id) AS count
+           FROM auth_md_assertions a
+           JOIN sandbox_agents sa ON sa.id = a.agent_id
+          WHERE a.session_id = ?
+            AND a.agent_id <> ?
+            AND a.as_issuer = ?
+            AND a.events_endpoint = ?
+            AND a.revoked_at IS NULL
+            AND sa.status = 'active'`;
+  const params =
+    eventsEndpoint === null
+      ? [sessionId, excludeAgentId, asIssuer]
+      : [sessionId, excludeAgentId, asIssuer, eventsEndpoint];
+  const row = await first<{ count: number }>(db, sql, params);
+  return row?.count ?? 0;
+}
+
+export async function markAuthMdAssertionsRevoked(
+  db: SqliteDb,
+  agentId: string,
+  asIssuer: string,
+  revokedAt: number,
+): Promise<number> {
+  return run(
+    db,
+    `UPDATE auth_md_assertions SET revoked_at = ?
+      WHERE agent_id = ? AND as_issuer = ? AND revoked_at IS NULL`,
+    [revokedAt, agentId, asIssuer],
+  );
+}
+
+export async function insertAuthMdProspectSignal(
+  db: SqliteDb,
+  row: AuthMdProspectSignalRow,
+): Promise<void> {
+  await run(
+    db,
+    `INSERT INTO auth_md_prospect_signals
+       (id, origin, resource, as_issuer, identity_types_json, supports_id_jag,
+        events_supported_json, detected_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id,
+      row.origin,
+      row.resource,
+      row.as_issuer,
+      row.identity_types_json,
+      row.supports_id_jag,
+      row.events_supported_json,
+      row.detected_at,
+    ],
+  );
+}
+
+export async function listAuthMdProspectSignals(
+  db: SqliteDb,
+  limit: number,
+): Promise<AuthMdProspectSignalRow[]> {
+  return all<AuthMdProspectSignalRow>(
+    db,
+    `SELECT * FROM auth_md_prospect_signals
+      ORDER BY detected_at DESC, id DESC LIMIT ?`,
+    [limit],
+  );
+}
+
+// ---------------------------------------------------------------------------
 // MCP tokens and rate limits
 // ---------------------------------------------------------------------------
 
@@ -907,6 +1165,18 @@ export async function pruneExpiredSandboxData(
     `DELETE FROM tos_acceptances
       WHERE session_id NOT IN (SELECT id FROM sandbox_sessions)`,
   );
+  const authMdApprovals = await run(
+    db,
+    `DELETE FROM auth_md_approvals
+      WHERE expires_at <= ?
+         OR session_id NOT IN (SELECT id FROM sandbox_sessions)`,
+    [nowEpochSeconds],
+  );
+  const authMdAssertions = await run(
+    db,
+    `DELETE FROM auth_md_assertions
+      WHERE session_id NOT IN (SELECT id FROM sandbox_sessions)`,
+  );
   const ephemeralProviders = await run(
     db,
     `DELETE FROM providers
@@ -939,6 +1209,8 @@ export async function pruneExpiredSandboxData(
     mcp_tokens: mcpTokens,
     virtual_inbox: virtualInbox,
     tos_acceptances: tosAcceptances,
+    auth_md_approvals: authMdApprovals,
+    auth_md_assertions: authMdAssertions,
     ephemeral_providers: ephemeralProviders,
     provider_keys: providerKeysDeleted,
     attestations: attestationsDeleted,

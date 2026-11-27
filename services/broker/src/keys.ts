@@ -14,10 +14,13 @@ import { exportJWK, importJWK, type JWK } from "jose";
 
 import type { SqliteDb } from "@demo-network/sqlite";
 import {
+  exportPublicEs256Jwk,
   exportPublicJwk,
   signCompactJws,
   type Ed25519PrivateJwk,
   type Ed25519PublicJwk,
+  type Es256PrivateJwk,
+  type Es256PublicJwk,
 } from "@demo-network/shared-protocol";
 
 import {
@@ -30,10 +33,12 @@ import {
   activeBrokerKeys,
   brokerKeyByKid,
   listBrokerKeys,
-  retireActiveBrokerKeysExcept,
+  retireBrokerKey,
   upsertBrokerKey,
   type BrokerKeyRow,
 } from "./store.ts";
+
+const P256_COORDINATE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /** Canonical public JWK published in `/.well-known/jwks.json`. */
 export function publicJwkFromX(kid: string, x: string): Ed25519PublicJwk {
@@ -128,23 +133,121 @@ function publicJwkString(privateJwkRaw: string, kid: string): Promise<string> {
 }
 
 /**
- * Ensures the configured signing key has an active row and retires any key from
- * a previous configuration. Returns the active row.
+ * Parses a private ES256 (P-256) JWK, verifies that its public half matches
+ * `(x, y)`, and returns the canonical JWK. Never log the value passed to this
+ * function.
+ */
+export async function parsePrivateEs256Jwk(
+  raw: string,
+  kid: string,
+): Promise<Es256PrivateJwk> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    signingKeyUnavailable("BROKER_ES256_PRIVATE_JWK is not valid JSON.");
+  }
+  if (!isRecord(parsed)) {
+    signingKeyUnavailable("BROKER_ES256_PRIVATE_JWK must be a JWK object.");
+  }
+
+  if (
+    parsed.kty !== "EC" ||
+    parsed.crv !== "P-256" ||
+    typeof parsed.x !== "string" ||
+    !P256_COORDINATE_PATTERN.test(parsed.x) ||
+    typeof parsed.y !== "string" ||
+    !P256_COORDINATE_PATTERN.test(parsed.y) ||
+    typeof parsed.d !== "string" ||
+    !P256_COORDINATE_PATTERN.test(parsed.d)
+  ) {
+    signingKeyUnavailable("BROKER_ES256_PRIVATE_JWK must be a P-256 private EC JWK.");
+  }
+  if (!KEY_ID_PATTERN.test(kid)) {
+    signingKeyUnavailable("The broker ES256 signing key id is invalid.");
+  }
+
+  try {
+    const imported = await importJWK(
+      {
+        kty: "EC",
+        crv: "P-256",
+        x: parsed.x,
+        y: parsed.y,
+        d: parsed.d,
+        alg: "ES256",
+        ext: true,
+      } as JWK,
+      "ES256",
+    );
+    const exported = await exportJWK(imported);
+    if (
+      exported.kty !== "EC" ||
+      exported.crv !== "P-256" ||
+      typeof exported.x !== "string" ||
+      typeof exported.y !== "string"
+    ) {
+      signingKeyUnavailable("BROKER_ES256_PRIVATE_JWK could not be imported.");
+    }
+    if (exported.x !== parsed.x || exported.y !== parsed.y) {
+      signingKeyUnavailable(
+        "BROKER_ES256_PRIVATE_JWK public and private halves do not match.",
+      );
+    }
+  } catch (error) {
+    if (error instanceof BrokerApiError) throw error;
+    signingKeyUnavailable("BROKER_ES256_PRIVATE_JWK could not be imported.");
+  }
+
+  return {
+    kty: "EC",
+    crv: "P-256",
+    x: parsed.x,
+    y: parsed.y,
+    d: parsed.d,
+    alg: "ES256",
+    use: "sig",
+    kid,
+  };
+}
+
+function parseRowKeyType(row: BrokerKeyRow): "OKP" | "EC" | null {
+  try {
+    const parsed = JSON.parse(row.public_jwk) as unknown;
+    if (!isRecord(parsed)) return null;
+    if (parsed.kty === "OKP" && parsed.crv === "Ed25519") return "OKP";
+    if (parsed.kty === "EC" && parsed.crv === "P-256") return "EC";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensures the configured Ed25519 signing key has an active row and retires any
+ * other active Ed25519 key from a previous configuration (leaving ES256 keys
+ * intact). Returns the active row.
  */
 export async function ensureBrokerKeyRow(
   db: SqliteDb,
   config: BrokerConfig,
 ): Promise<BrokerKeyRow> {
-  const active = await activeBrokerKeys(db);
+  const activeOkp = (await activeBrokerKeys(db)).filter(
+    (row) => parseRowKeyType(row) === "OKP",
+  );
 
   if (config.privateJwkRaw !== undefined) {
     const publicJwk = await publicJwkString(config.privateJwkRaw, config.keyId);
-    const existing = active.find((row) => row.kid === config.keyId);
+    const existing = activeOkp.find((row) => row.kid === config.keyId);
     if (existing !== undefined && existing.public_jwk === publicJwk) {
       return existing;
     }
 
-    await retireActiveBrokerKeysExcept(db, config.keyId);
+    for (const row of activeOkp) {
+      if (row.kid !== config.keyId) {
+        await retireBrokerKey(db, row.kid);
+      }
+    }
     const row: BrokerKeyRow = {
       kid: config.keyId,
       public_jwk: publicJwk,
@@ -155,13 +258,55 @@ export async function ensureBrokerKeyRow(
     return row;
   }
 
-  const current = active[0];
+  const current = activeOkp[0];
   if (current === undefined) {
     signingKeyUnavailable(
       "No broker signing key is configured; set BROKER_PRIVATE_JWK.",
     );
   }
   return current;
+}
+
+/**
+ * Ensures the configured ES256 (P-256) signing key has an active row and
+ * retires only other active `EC`/`P-256` keys. Returns `null` when no ES256 key
+ * is configured or stored.
+ */
+export async function ensureBrokerEs256KeyRow(
+  db: SqliteDb,
+  config: BrokerConfig,
+): Promise<BrokerKeyRow | null> {
+  const activeEc = (await activeBrokerKeys(db)).filter(
+    (row) => parseRowKeyType(row) === "EC",
+  );
+
+  if (config.es256PrivateJwkRaw !== undefined) {
+    const privateJwk = await parsePrivateEs256Jwk(
+      config.es256PrivateJwkRaw,
+      config.es256KeyId,
+    );
+    const publicJwk = JSON.stringify(exportPublicEs256Jwk(privateJwk));
+    const existing = activeEc.find((row) => row.kid === config.es256KeyId);
+    if (existing !== undefined && existing.public_jwk === publicJwk) {
+      return existing;
+    }
+
+    for (const row of activeEc) {
+      if (row.kid !== config.es256KeyId) {
+        await retireBrokerKey(db, row.kid);
+      }
+    }
+    const row: BrokerKeyRow = {
+      kid: config.es256KeyId,
+      public_jwk: publicJwk,
+      status: "active",
+      created_at: nowEpochSeconds(),
+    };
+    await upsertBrokerKey(db, row);
+    return row;
+  }
+
+  return activeEc[0] ?? null;
 }
 
 /** Active broker key id, used by `/health` and the metadata landing page. */
@@ -172,7 +317,7 @@ export async function activeBrokerKid(
   return (await ensureBrokerKeyRow(db, config)).kid;
 }
 
-function projectPublicRow(row: BrokerKeyRow): Ed25519PublicJwk {
+function projectPublicRow(row: BrokerKeyRow): Ed25519PublicJwk | Es256PublicJwk {
   let parsed: unknown;
   try {
     parsed = JSON.parse(row.public_jwk) as unknown;
@@ -183,36 +328,60 @@ function projectPublicRow(row: BrokerKeyRow): Ed25519PublicJwk {
     signingKeyUnavailable("A stored broker public key is malformed.");
   }
   if (
-    parsed.kty !== "OKP" ||
-    parsed.crv !== "Ed25519" ||
-    typeof parsed.x !== "string" ||
-    !ED25519_PUBLIC_KEY_PATTERN.test(parsed.x)
+    parsed.kty === "OKP" &&
+    parsed.crv === "Ed25519" &&
+    typeof parsed.x === "string" &&
+    ED25519_PUBLIC_KEY_PATTERN.test(parsed.x)
   ) {
-    signingKeyUnavailable("A stored broker public key is malformed.");
+    return publicJwkFromX(row.kid, parsed.x);
   }
-  return publicJwkFromX(row.kid, parsed.x);
+  if (
+    parsed.kty === "EC" &&
+    parsed.crv === "P-256" &&
+    typeof parsed.x === "string" &&
+    P256_COORDINATE_PATTERN.test(parsed.x) &&
+    typeof parsed.y === "string" &&
+    P256_COORDINATE_PATTERN.test(parsed.y)
+  ) {
+    if (!KEY_ID_PATTERN.test(row.kid)) {
+      throw new BrokerApiError(500, "invalid_signing_key", "The broker kid is invalid.");
+    }
+    return {
+      kty: "EC",
+      crv: "P-256",
+      x: parsed.x,
+      y: parsed.y,
+      alg: "ES256",
+      use: "sig",
+      kid: row.kid,
+    };
+  }
+  signingKeyUnavailable("A stored broker public key is malformed.");
 }
 
-/** Active + retired public JWKs, active first. */
+/** Active + retired public JWKs (EdDSA + ES256), active first. */
 export async function listBrokerPublicJwks(
   db: SqliteDb,
   config: BrokerConfig,
-): Promise<Ed25519PublicJwk[]> {
+): Promise<Array<Ed25519PublicJwk | Es256PublicJwk>> {
   await ensureBrokerKeyRow(db, config);
+  await ensureBrokerEs256KeyRow(db, config);
   const rows = await listBrokerKeys(db);
   return rows.map(projectPublicRow);
 }
 
-/** Looks up a public broker key by `kid` (active or retired). */
+/** Looks up an Ed25519 public broker key by `kid` (active or retired). */
 export async function brokerPublicJwkByKid(
   db: SqliteDb,
   kid: string,
 ): Promise<Ed25519PublicJwk | null> {
   const row = await brokerKeyByKid(db, kid);
-  return row === null ? null : projectPublicRow(row);
+  if (row === null) return null;
+  const projected = projectPublicRow(row);
+  return projected.kty === "OKP" ? projected : null;
 }
 
-/** Signs a compact JWS with the active broker key. */
+/** Signs a compact JWS with the active Ed25519 broker key. */
 export async function signBrokerJwt(
   db: SqliteDb,
   config: BrokerConfig,
@@ -228,6 +397,40 @@ export async function signBrokerJwt(
   const privateJwk = await parsePrivateJwk(config.privateJwkRaw, row.kid);
   try {
     return await signCompactJws(payload, privateJwk, { typ, kid: row.kid });
+  } catch {
+    throw new BrokerApiError(
+      500,
+      "signing_failed",
+      "The document could not be signed.",
+    );
+  }
+}
+
+/** Signs a compact JWS with the active ES256 broker key. */
+export async function signBrokerEs256Jwt(
+  db: SqliteDb,
+  config: BrokerConfig,
+  payload: Record<string, unknown>,
+  typ: string,
+): Promise<string> {
+  if (config.es256PrivateJwkRaw === undefined) {
+    signingKeyUnavailable(
+      "No broker ES256 signing key is configured; set BROKER_ES256_PRIVATE_JWK.",
+    );
+  }
+  const row = await ensureBrokerEs256KeyRow(db, config);
+  if (row === null) {
+    signingKeyUnavailable(
+      "No broker ES256 signing key is configured; set BROKER_ES256_PRIVATE_JWK.",
+    );
+  }
+  const privateJwk = await parsePrivateEs256Jwk(config.es256PrivateJwkRaw, row.kid);
+  try {
+    return await signCompactJws(payload, privateJwk, {
+      alg: "ES256",
+      typ,
+      kid: row.kid,
+    });
   } catch {
     throw new BrokerApiError(
       500,

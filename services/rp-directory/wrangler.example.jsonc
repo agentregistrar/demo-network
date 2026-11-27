@@ -15,6 +15,7 @@
     "PROVIDER_REFERENCE_URL": "https://reference.agentregistrardemorp.com",
     "PROVIDER_FEDERATED_URL": "https://federated.agentregistrardemorp.com",
     "PROVIDER_UNVERIFIED_URL": "https://unverified.agentregistrardemorp.com",
+    "PROVIDER_AUTHMD_URL": "https://authmd.agentregistrardemorp.com",
     "HUB_URL": "https://agentregistrardemobroker.com",
     "SANDBOX_ALLOW_LOOPBACK": "false"
   }

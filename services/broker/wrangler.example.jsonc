@@ -10,8 +10,9 @@
 //        BROKER_KEY_ID="broker-beta-1"
 //
 // Secrets (set with `wrangler secret put`, never in `vars`):
-//   BROKER_PRIVATE_JWK   Ed25519 private JWK (JSON) for broker signing
-//   BROKER_ADMIN_TOKEN   operator-only bearer token for /api/admin/*
+//   BROKER_PRIVATE_JWK        Ed25519 private JWK (JSON) for broker signing
+//   BROKER_ADMIN_TOKEN        operator-only bearer token for /api/admin/*
+//   BROKER_ES256_PRIVATE_JWK  Optional ES256 private JWK (JSON) for auth.md ID-JAG & SET signing
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "agentregistrar-demo-broker-example",
@@ -32,6 +33,7 @@
     "BROKER_ISSUER": "https://alpha.agentregistrardemobroker.com",
     "BROKER_CONTACT": "security@agentregistrardemobroker.com",
     "BROKER_KEY_ID": "broker-alpha-1",
+    "BROKER_ES256_KEY_ID": "broker-alpha-es256-1",
     "DEMO_PROVIDER": "reference",
     "DEMO_PROVIDER_CONTACT_EMAIL": "security@agentregistrardemobroker.com",
     "SANDBOX_ALLOW_LOOPBACK": "false"

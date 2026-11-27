@@ -1,6 +1,6 @@
 /**
- * Ed25519 / JWS helpers for Agent Identity Protocol assertions and
- * attestations.
+ * Ed25519 / ES256 / JWS helpers for Agent Identity Protocol assertions,
+ * attestations, ID-JAGs, and Security Event Tokens.
  */
 import {
   SignJWT,
@@ -39,6 +39,28 @@ export interface Ed25519KeyPair {
   kid: string;
   privateJwk: Ed25519PrivateJwk;
   publicJwk: Ed25519PublicJwk;
+}
+
+/** Public ES256 (P-256) JWK with the parameters required on the wire. */
+export interface Es256PublicJwk extends JWK {
+  kty: "EC";
+  crv: "P-256";
+  x: string;
+  y: string;
+  alg: "ES256";
+  use: "sig";
+  kid: string;
+}
+
+/** Private ES256 (P-256) JWK. Never commit or log this value. */
+export interface Es256PrivateJwk extends Es256PublicJwk {
+  d: string;
+}
+
+export interface Es256KeyPair {
+  kid: string;
+  privateJwk: Es256PrivateJwk;
+  publicJwk: Es256PublicJwk;
 }
 
 export type JwsVerificationErrorCode =
@@ -125,8 +147,54 @@ export async function generateEd25519KeyPair(
   return { kid, privateJwk, publicJwk };
 }
 
+/**
+ * Generates an extractable ES256 (P-256) key pair and returns canonical EC JWKs
+ * with `alg: "ES256"`, `use: "sig"`, and the supplied `kid`.
+ */
+export async function generateEs256KeyPair(
+  kid: string,
+): Promise<Es256KeyPair> {
+  if (kid === "") throw new Error("kid is required");
+
+  const { privateKey, publicKey } = await generateKeyPair("ES256", {
+    crv: "P-256",
+    extractable: true,
+  });
+
+  const [rawPrivate, rawPublic] = await Promise.all([
+    exportJWK(privateKey),
+    exportJWK(publicKey),
+  ]);
+
+  const publicJwk: Es256PublicJwk = {
+    kty: "EC",
+    crv: "P-256",
+    x: requireString(rawPublic.x, "x"),
+    y: requireString(rawPublic.y, "y"),
+    alg: "ES256",
+    use: "sig",
+    kid,
+  };
+
+  const privateJwk: Es256PrivateJwk = {
+    ...publicJwk,
+    d: requireString(rawPrivate.d, "d"),
+  };
+
+  return { kid, privateJwk, publicJwk };
+}
+
+/** Removes the private `d` parameter from an ES256 private JWK. */
+export function exportPublicEs256Jwk(
+  privateJwk: Es256PrivateJwk,
+): Es256PublicJwk {
+  const { d: _privateKey, ...publicJwk } = privateJwk;
+  return publicJwk;
+}
+
 /** Removes the private `d` parameter from a JWK. */
 export function exportPublicJwk(privateJwk: Ed25519PrivateJwk): Ed25519PublicJwk;
+export function exportPublicJwk(privateJwk: Es256PrivateJwk): Es256PublicJwk;
 export function exportPublicJwk(privateJwk: JWK): JWK;
 export function exportPublicJwk(privateJwk: JWK): JWK {
   const { d: _privateKey, ...publicJwk } = privateJwk;
@@ -157,23 +225,25 @@ export async function sha256Prefixed(
 export interface SignCompactJwsOptions {
   typ: string;
   kid: string;
+  alg?: "EdDSA" | "ES256";
 }
 
 /**
- * Signs a compact JWS with an Ed25519 private JWK. The protected header is
- * always `alg: "EdDSA"`, the supplied `typ`, and the supplied `kid`.
+ * Signs a compact JWS with an Ed25519 or ES256 private JWK. Defaults to
+ * `alg: "EdDSA"` when `opts.alg` is omitted.
  */
 export async function signCompactJws(
   payload: JWTPayload | Record<string, unknown>,
-  privateJwk: Ed25519PrivateJwk | JWK,
+  privateJwk: Ed25519PrivateJwk | Es256PrivateJwk | JWK,
   opts: SignCompactJwsOptions,
 ): Promise<string> {
   if (opts.kid === "") throw new Error("kid is required");
   if (opts.typ === "") throw new Error("typ is required");
 
-  const key = await importJWK(privateJwk, "EdDSA");
+  const alg = opts.alg ?? "EdDSA";
+  const key = await importJWK(privateJwk, alg);
   return await new SignJWT(payload as JWTPayload)
-    .setProtectedHeader({ alg: "EdDSA", typ: opts.typ, kid: opts.kid })
+    .setProtectedHeader({ alg, typ: opts.typ, kid: opts.kid })
     .sign(key);
 }
 
@@ -268,6 +338,8 @@ export interface VerifyCompactJwsOptions {
   issuer: string | string[];
   /** Expected `aud` value or values. Required. */
   audience: string | string[];
+  alg?: "EdDSA" | "ES256";
+  requireExp?: boolean;
   clockToleranceSeconds?: number;
   jwksCacheTtlMs?: number;
   allowLoopback?: boolean;
@@ -280,25 +352,35 @@ export interface VerifiedCompactJws {
   result: JWTVerifyResult;
 }
 
-function selectKey(keys: JWK[], kid: string): JWK | undefined {
-  return keys.find(
-    (key) =>
-      key.kid === kid && key.kty === "OKP" && key.crv === "Ed25519",
-  );
+function selectKey(
+  keys: JWK[],
+  kid: string,
+  alg: "EdDSA" | "ES256",
+): JWK | undefined {
+  return keys.find((key) => {
+    if (key.kid !== kid) return false;
+    if (alg === "ES256") {
+      return key.kty === "EC" && key.crv === "P-256";
+    }
+    return key.kty === "OKP" && key.crv === "Ed25519";
+  });
 }
 
 /**
  * Verifies a compact JWS against a remote JWKS.
  *
- * Enforces `alg: "EdDSA"`, the requested `typ`, an `iss`/`aud` match, `exp`
- * (required) and `nbf` when present, with a 60 second default clock skew. The
- * JWKS is fetched only through {@link safeFetch} and cached for five minutes.
+ * Enforces the expected `alg` (default `"EdDSA"`), the requested `typ`, an
+ * `iss`/`aud` match, `exp` (required unless `requireExp` is `false`), and
+ * `nbf` when present, with a 60 second default clock skew. The JWKS is fetched
+ * only through {@link safeFetch} and cached for five minutes.
  */
 export async function verifyCompactJwsWithJwks(
   jws: string,
   jwksUrl: string,
   opts: VerifyCompactJwsOptions,
 ): Promise<VerifiedCompactJws> {
+  const expectedAlg = opts.alg ?? "EdDSA";
+
   let protectedHeader: ProtectedHeaderParameters;
   try {
     protectedHeader = decodeProtectedHeader(jws);
@@ -308,7 +390,7 @@ export async function verifyCompactJwsWithJwks(
     });
   }
 
-  if (protectedHeader.alg !== "EdDSA") {
+  if (protectedHeader.alg !== expectedAlg) {
     throw new JwsVerificationError(
       "unsupported_alg",
       `Unsupported JWS algorithm: ${String(protectedHeader.alg)}`,
@@ -334,31 +416,31 @@ export async function verifyCompactJwsWithJwks(
   };
 
   let keys = await fetchJwks(jwksUrl, fetchOptions);
-  let jwk = selectKey(keys, kid);
+  let jwk = selectKey(keys, kid, expectedAlg);
 
   if (jwk === undefined) {
     keys = await fetchJwks(jwksUrl, { ...fetchOptions, forceRefresh: true });
-    jwk = selectKey(keys, kid);
+    jwk = selectKey(keys, kid, expectedAlg);
   }
 
   if (jwk === undefined) {
     throw new JwsVerificationError(
       "unknown_kid",
-      `No Ed25519 key with kid "${kid}" in JWKS`,
+      `No ${expectedAlg === "ES256" ? "ES256" : "Ed25519"} key with kid "${kid}" in JWKS`,
     );
   }
 
-  const key = await importJWK(jwk, "EdDSA");
+  const key = await importJWK(jwk, expectedAlg);
 
   try {
     const result = await jwtVerify(jws, key, {
-      algorithms: ["EdDSA"],
+      algorithms: [expectedAlg],
       typ: opts.typ,
       issuer: opts.issuer,
       audience: opts.audience,
       clockTolerance:
         opts.clockToleranceSeconds ?? DEFAULT_CLOCK_TOLERANCE_SECONDS,
-      requiredClaims: ["exp"],
+      requiredClaims: opts.requireExp === false ? [] : ["exp"],
       currentDate: opts.currentDate,
     });
 

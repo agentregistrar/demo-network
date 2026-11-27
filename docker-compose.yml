@@ -1,4 +1,4 @@
-# Local Docker Compose topology for the seven-host Demo Network.
+# Local Docker Compose topology for the eight-host Demo Network.
 #
 # Prerequisites:
 #   pnpm install
@@ -36,6 +36,7 @@ x-common-env: &common-env
   PROVIDER_REFERENCE_URL: http://127.0.0.1:4111
   PROVIDER_FEDERATED_URL: http://127.0.0.1:4112
   PROVIDER_UNVERIFIED_URL: http://127.0.0.1:4113
+  PROVIDER_AUTHMD_URL: http://127.0.0.1:4114
 
 services:
   broker-alpha:
@@ -46,6 +47,7 @@ services:
       BROKER_LABEL: Sandbox Broker Alpha
       BROKER_ISSUER: http://127.0.0.1:4101
       BROKER_KEY_ID: broker-alpha-1
+      BROKER_ES256_KEY_ID: broker-alpha-es256-1
       DEMO_PROVIDER: reference
       PORT: "4101"
       SQLITE_PATH: /app/data/alpha/broker.sqlite
@@ -161,6 +163,24 @@ services:
       retries: 30
       start_period: 15s
 
+  provider-authmd:
+    <<: *service-defaults
+    environment:
+      <<: *common-env
+      SERVICE_ENTRY: services/provider-authmd/src/node.ts
+      PROVIDER_ORIGIN: http://127.0.0.1:4114
+      PROVIDER_NAME: Demo auth.md Provider
+      TRUSTED_ISSUERS: http://127.0.0.1:4101
+      AUTHMD_KEY_ID: authmd-es256-1
+      PORT: "4114"
+      SQLITE_PATH: /app/data/authmd/provider.sqlite
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4114/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+
   hub:
     <<: *service-defaults
     environment:
@@ -180,6 +200,8 @@ services:
       provider-federated:
         condition: service_healthy
       provider-unverified:
+        condition: service_healthy
+      provider-authmd:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]

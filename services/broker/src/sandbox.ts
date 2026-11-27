@@ -37,6 +37,11 @@ import {
   type VerifiedAttestation,
 } from "./attestation.ts";
 import {
+  negotiateAuthMdSignup,
+  pushAuthMdSetRevocations,
+  type AuthMdNegotiationResult,
+} from "./auth-md.ts";
+import {
   BrokerApiError,
   PROVIDER_VERIFICATION_PATH,
   isRecord,
@@ -60,6 +65,7 @@ import {
   signupReceiptsBySession,
   tosAcceptancesBySession,
   updateSandboxAgentStatus,
+  updateSandboxSessionAuthTime,
   updateSandboxSessionPolicy,
   type AttestationWithProviderRow,
   type SandboxAgentRow,
@@ -115,6 +121,7 @@ export const MintAssertionInputSchema = z
     agent_id: z.string().min(1).max(128),
     service_url: z.string().min(1).max(2_048),
     purpose: z.enum(["signup", "login"]).optional(),
+    require_fresh_auth: z.boolean().optional(),
     negative_vector: NegativeVectorSchema.optional(),
     override_audience: z.string().min(1).max(AUDIENCE_MAX_LENGTH).optional(),
     override_terms_url: z.string().min(1).max(2_048).optional(),
@@ -241,6 +248,7 @@ export async function createSandboxSession(
     provider_policies_json: "{}",
     created_at: nowEpoch,
     expires_at: nowEpoch + SANDBOX_SESSION_TTL_SECONDS,
+    last_authenticated_at: nowEpoch,
   };
   const agent = newAgentRow(session, nowEpoch);
 
@@ -493,6 +501,7 @@ async function loadDiscovery(
       400,
       "invalid_discovery",
       `The provider discovery document returned HTTP ${response.status}.`,
+      { extra: { discovery_status: response.status } },
     );
   }
 
@@ -1010,6 +1019,17 @@ function buildTosAcceptanceEmail(
   return { subject, body };
 }
 
+function resolveSessionProviderPolicy(
+  session: SandboxSessionRow,
+  origin: string,
+): SandboxPolicy {
+  const overrides = parseProviderPolicies(session.provider_policies_json);
+  const override = overrides[origin];
+  if (override !== undefined) return override;
+  const stored = SandboxPolicySchema.safeParse(session.default_rp_policy);
+  return stored.success ? stored.data : "verify";
+}
+
 /**
  * Mints one Contract A assertion for a sandbox agent. Shared by
  * `POST /api/sandbox/mint-assertion` and the `identity_signup` /
@@ -1049,13 +1069,7 @@ export async function mintSandboxAssertion(
     `Outbound requests use safeFetch with allow_loopback=${config.allowLoopback}.`,
   );
 
-  const policy = ((): SandboxPolicy => {
-    const overrides = parseProviderPolicies(session.provider_policies_json);
-    const override = overrides[origin];
-    if (override !== undefined) return override;
-    const stored = SandboxPolicySchema.safeParse(session.default_rp_policy);
-    return stored.success ? stored.data : "verify";
-  })();
+  const policy = resolveSessionProviderPolicy(session, origin);
 
   if (normalFlow && policy === "blocked") {
     throw new BrokerApiError(
@@ -1265,6 +1279,54 @@ export async function mintSandboxAssertion(
   };
 }
 
+/**
+ * Tries Contract A (AIP) discovery and minting first; when AIP discovery
+ * returns 404 or 410 and `negative_vector` is unset/`"none"`, falls back to
+ * auth.md / ID-JAG negotiation.
+ */
+export async function mintOrNegotiateIdentity(
+  db: SqliteDb,
+  config: BrokerConfig,
+  input: MintAssertionInput,
+  now: Date = new Date(),
+): Promise<MintAssertionResult | AuthMdNegotiationResult> {
+  const negative: NegativeVector = input.negative_vector ?? "none";
+  if (negative !== "none") {
+    return mintSandboxAssertion(db, config, input, now);
+  }
+
+  try {
+    return await mintSandboxAssertion(db, config, input, now);
+  } catch (error) {
+    if (
+      error instanceof BrokerApiError &&
+      error.code === "invalid_discovery" &&
+      (error.extra.discovery_status === 404 || error.extra.discovery_status === 410)
+    ) {
+      const nowEpoch = nowEpochSeconds(now);
+      const session = await requireLiveSession(db, input.session_id, nowEpoch);
+      const agent = await requireLiveAgent(db, session, input.agent_id, nowEpoch);
+      assertAgentActive(agent);
+      const origin = assertSafeUrl(input.service_url.trim(), {
+        allowLoopback: config.allowLoopback,
+      }).origin;
+      const policy = resolveSessionProviderPolicy(session, origin);
+      const negotiated = await negotiateAuthMdSignup(db, config, {
+        session,
+        agent,
+        origin,
+        policy,
+        requireFreshAuth: input.require_fresh_auth,
+        nowEpoch,
+      });
+      if (negotiated !== null) {
+        return negotiated;
+      }
+    }
+    throw error;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -1368,13 +1430,52 @@ export function registerSandboxRoutes(
     });
   });
 
+  app.post("/api/sandbox/sessions/:id/auth-time", async (c) => {
+    const limited = await enforceSandboxRateLimit(c, db);
+    if (limited !== null) return limited;
+
+    const nowEpoch = nowEpochSeconds();
+    const session = await requireLiveSession(db, c.req.param("id"), nowEpoch);
+    const body = await readJsonObject(c);
+    const parsed = z
+      .object({
+        last_authenticated_at: z.number().int().nonnegative().optional(),
+        age_seconds: z.number().int().nonnegative().optional(),
+      })
+      .strict()
+      .safeParse(body);
+    if (!parsed.success) {
+      throw new BrokerApiError(
+        400,
+        "invalid_request",
+        "`last_authenticated_at` and `age_seconds` must be non-negative integers.",
+        { extra: { issues: schemaIssues(parsed.error) } },
+      );
+    }
+
+    const authTime =
+      parsed.data.last_authenticated_at ??
+      (parsed.data.age_seconds !== undefined
+        ? Math.max(0, nowEpoch - parsed.data.age_seconds)
+        : nowEpoch);
+    await updateSandboxSessionAuthTime(db, session.id, authTime);
+    return jsonNoStore(c, {
+      ok: true,
+      session_id: session.id,
+      last_authenticated_at: authTime,
+    });
+  });
+
   app.post("/api/sandbox/agents/:id/status", async (c) => {
     const limited = await enforceSandboxRateLimit(c, db);
     if (limited !== null) return limited;
 
     const body = await readJsonObject(c);
     const parsed = z
-      .object({ status: z.enum(["active", "suspended", "revoked"]) })
+      .object({
+        status: z.enum(["active", "suspended", "revoked"]),
+        revoke_shared_sessions: z.boolean().optional(),
+      })
       .safeParse(body);
     if (!parsed.success) {
       throw new BrokerApiError(
@@ -1384,15 +1485,36 @@ export function registerSandboxRoutes(
       );
     }
 
+    const nowEpoch = nowEpochSeconds();
     const agent = await sandboxAgentById(db, c.req.param("id"));
-    if (agent === null || agent.expires_at <= nowEpochSeconds()) {
+    if (agent === null || agent.expires_at <= nowEpoch) {
       throw new BrokerApiError(404, "agent_not_found", "Sandbox agent not found.");
     }
 
     await updateSandboxAgentStatus(db, agent.id, parsed.data.status);
     const updated = await sandboxAgentById(db, agent.id);
+    const updatedAgent = updated ?? { ...agent, status: parsed.data.status };
+
+    if (parsed.data.status === "revoked" || parsed.data.status === "suspended") {
+      const session = await sandboxSessionById(db, updatedAgent.session_id);
+      const revocations =
+        session === null
+          ? { set_deliveries: [], skipped_shared: [] }
+          : await pushAuthMdSetRevocations(db, config, {
+              session,
+              agent: updatedAgent,
+              revokeSharedSessions: parsed.data.revoke_shared_sessions === true,
+              nowEpoch,
+            });
+      return jsonNoStore(c, {
+        agent: agentJson(updatedAgent),
+        set_deliveries: revocations.set_deliveries,
+        skipped_shared: revocations.skipped_shared,
+      });
+    }
+
     return jsonNoStore(c, {
-      agent: agentJson(updated ?? { ...agent, status: parsed.data.status }),
+      agent: agentJson(updatedAgent),
     });
   });
 
@@ -1411,7 +1533,7 @@ export function registerSandboxRoutes(
       );
     }
 
-    const result = await mintSandboxAssertion(db, config, parsed.data);
+    const result = await mintOrNegotiateIdentity(db, config, parsed.data);
     return jsonNoStore(c, result);
   });
 }

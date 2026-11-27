@@ -1,0 +1,33 @@
+{
+  "name": "@demo-network/provider-authmd",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Auth.md v0.6.0 relying party provider for the Agent Registrar Demo Network (Cloudflare Worker + Node 22 entrypoints).",
+  "exports": {
+    ".": {
+      "types": "./src/app.ts",
+      "default": "./src/app.ts"
+    }
+  },
+  "files": [
+    "src",
+    "migrations"
+  ],
+  "scripts": {
+    "dev": "node src/node.ts",
+    "start": "node src/node.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@demo-network/demo-ui": "workspace:*",
+    "@demo-network/shared-protocol": "workspace:*",
+    "@demo-network/sqlite": "workspace:*",
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.21",
+    "jose": "^6.2.18",
+    "zod": "^3.25.76"
+  }
+}

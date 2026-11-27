@@ -607,6 +607,39 @@ export function createProviderApp(config: ProviderAppConfig): Hono {
     });
   });
 
+  app.get("/auth.md", (c) => {
+    const body = `# ${config.providerName} — Reverse Discovery
+
+This relying party uses **Agent Identity Protocol (wire protocol_version "2.0")** (spec v2.3.0, \`agent-signup\`), not
+the OAuth \`auth.md\` registration endpoints.
+
+## Discovery
+
+Fetch the Contract D.1 discovery document:
+
+\`\`\`http
+GET ${config.origin}/.well-known/agent-signup.json
+\`\`\`
+
+- Signup endpoint: \`${config.origin}${SIGNUP_PATH}\`
+- Login endpoint: \`${config.origin}${LOGIN_PATH}\`
+- Terms of service: \`${config.origin}${TERMS_PATH}\`
+- Agent skill guide: \`${config.origin}${SKILL_PATH}\`
+
+## Broker MCP Signup
+
+Use the broker's MCP server at \`${config.brokerIssuer}/mcp\` and invoke the
+\`identity_signup\` tool with \`service_url: "${config.origin}"\`. The tool returns a
+\`prepared_request\` containing the signed Contract A assertion ready to \`POST\`
+to this provider.
+`;
+    return c.body(body, 200, {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+  });
+
   app.post(SIGNUP_PATH, async (c) => {
     const result = await handleSignup(db, config, {
       authorization: c.req.header("authorization"),

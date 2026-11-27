@@ -1,0 +1,32 @@
+// Cloudflare Workers template for the auth.md v0.6.0 Demo Provider.
+//
+// Copy to `wrangler.deploy.jsonc` (gitignored) and fill in the D1 database id.
+// Never commit account ids, database ids, private JWKs, or admin tokens.
+//
+// Secrets (set with `wrangler secret put`, never in `vars`):
+//   AUTHMD_PRIVATE_JWK   ES256 private JWK (JSON) for identity assertions and claim signing
+//   DEMO_ADMIN_TOKEN     operator-only bearer token for /api/admin/*
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentregistrar-demo-provider-authmd-example",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agentregistrar-demo-provider-authmd-example",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 * * * *"]
+  },
+  "vars": {
+    "PROVIDER_ORIGIN": "https://authmd.agentregistrardemorp.com",
+    "PROVIDER_NAME": "Demo auth.md Provider",
+    "TRUSTED_ISSUERS": "https://alpha.agentregistrardemobroker.com",
+    "AUTHMD_KEY_ID": "authmd-es256-1",
+    "ID_JAG_MAX_AUTH_AGE_SECONDS": "3600",
+    "SANDBOX_ALLOW_LOOPBACK": "false"
+  }
+}
