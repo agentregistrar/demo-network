@@ -41,6 +41,28 @@ export async function applyMigrations(
     "SELECT name FROM _migrations",
   );
   const applied = new Set(appliedRows.map((row) => row.name));
+
+  // Backfill migrations already applied by Wrangler (`d1_migrations`) so they
+  // are not re-executed when switching to `applyMigrations`.
+  const d1MigrationsTable = await db.queryOne<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'",
+  );
+  if (d1MigrationsTable) {
+    const d1Rows = await db.query<{ name: string }>(
+      "SELECT name FROM d1_migrations",
+    );
+    for (const row of d1Rows) {
+      const normalized = row.name.replace(/\.sql$/, "");
+      if (seen.has(normalized) && !applied.has(normalized)) {
+        await db.execute(
+          "INSERT OR IGNORE INTO _migrations (name, applied_at) VALUES (?, ?)",
+          [normalized, Date.now()],
+        );
+        applied.add(normalized);
+      }
+    }
+  }
+
   const newlyApplied: string[] = [];
 
   for (const migration of migrations) {
