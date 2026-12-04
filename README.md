@@ -299,7 +299,7 @@ scripts/
 ## Protocol and Product Links
 
 - Product: <https://agentregistrar.dev>
-- Documentation: <https://docs.agentregistrar.dev>
+- Documentation: <https://agentregistrar.dev/docs/>
 - Protocol specification: <https://github.com/agentregistrar/spec>
 - This repository: <https://github.com/agentregistrar/demo-network>
 - Discovery validator: `pnpm exec discovery validate <url>`

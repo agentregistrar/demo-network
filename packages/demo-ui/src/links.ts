@@ -9,10 +9,10 @@
 export const PRODUCTION_BROKER_URL = "https://agentregistrar.dev";
 
 /** Public developer documentation for the production product. */
-export const DOCS_URL = "https://docs.agentregistrar.dev";
+export const DOCS_URL = "https://agentregistrar.dev/docs/";
 
 /** Documentation for this demo network specifically. */
-export const DEMO_DOCS_URL = "https://docs.agentregistrar.dev/demo/";
+export const DEMO_DOCS_URL = "https://agentregistrar.dev/docs/demo/";
 
 /** Public Apache-2.0 protocol specification repository. */
 export const SPEC_URL = "https://github.com/agentregistrar/spec";
